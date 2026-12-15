@@ -1,0 +1,155 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#define RDNA2_OP(name, id) const uint name = id;
+#include "ops.inc"
+#undef RDNA2_OP
+
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint op = Embed;
+layout(set = 0, binding = 0, std430) readonly buffer Weights { uint weights[]; };
+layout(set = 0, binding = 1, std430) buffer Arena { float arena[]; };
+layout(push_constant) uniform Args {
+    uint dst, x, y, w, n, m, pos, aux;
+} a;
+
+shared float partial[128];
+shared float query[128];
+shared float scores[2048];
+
+// All offsets here are bytes. Each 34-byte block starts on a halfword.
+float blockScale(uint base) {
+    return unpackHalf2x16(weights[base >> 2])[(base >> 1) & 1u];
+}
+
+void embed(uint i) {
+    uint base = a.w + 34u * ((a.pos * a.n + i) >> 5);
+    uint addr = base + 2u + (i & 31u);
+    int q = bitfieldExtract(int(weights[addr >> 2]), int(addr & 3u) * 8, 8);
+    arena[a.dst + i] = blockScale(base) * float(q);
+}
+
+float reduceGroup(float value, bool maximum) {
+    uint lane = gl_LocalInvocationIndex;
+    partial[lane] = value;
+    barrier();
+    for (uint stride = 64u; stride > 0u; stride >>= 1) {
+        if (lane < stride) {
+            float other = partial[lane + stride];
+            partial[lane] = maximum ? max(partial[lane], other) : partial[lane] + other;
+        }
+        barrier();
+    }
+    return partial[0];
+}
+
+void gemv(uint row) {
+    uint start = a.w + row * (a.n >> 5) * 34u;
+    float sum = 0.0;
+    // A pair never straddles a uint, even when the scale occupies its low half.
+    for (uint i = 2u * gl_LocalInvocationIndex; i < a.n; i += 256u) {
+        uint base = start + (i >> 5) * 34u;
+        float scale = blockScale(base);
+        uint addr = base + 2u + (i & 31u);
+        int pair = int(weights[addr >> 2]);
+        int shift = int(addr & 2u) * 8;
+        float lo = scale * float(bitfieldExtract(pair, shift, 8));
+        float hi = scale * float(bitfieldExtract(pair, shift + 8, 8));
+        sum += lo * arena[a.x + i];
+        sum += hi * arena[a.x + i + 1u];
+    }
+    sum = reduceGroup(sum, false);
+    if (gl_LocalInvocationIndex == 0u) arena[a.dst + row] = sum;
+}
+
+void rmsNorm(uint head) {
+    uint offset = head * a.n;
+    float sum = 0.0;
+    for (uint i = gl_LocalInvocationIndex; i < a.n; i += 128u) {
+        float x = arena[a.x + offset + i];
+        sum += x * x;
+    }
+    float scale = inversesqrt(reduceGroup(sum, false) / float(a.n) + 1e-6);
+    for (uint i = gl_LocalInvocationIndex; i < a.n; i += 128u) {
+        float weight = uintBitsToFloat(weights[(a.w >> 2) + i]);
+        arena[a.dst + offset + i] = arena[a.x + offset + i] * scale * weight;
+    }
+}
+
+void rope(uint head) {
+    uint i = gl_LocalInvocationIndex;
+    uint split = a.n / 2u;
+    if (i >= split) return;
+    uint j = head * a.n + i;
+    float angle = float(a.pos) * pow(1000000.0, -float(i) / float(split));
+    float c = cos(angle), s = sin(angle);
+    float x = arena[a.x + j], y = arena[a.x + j + split];
+    arena[a.dst + j] = x * c - y * s;
+    arena[a.dst + j + split] = x * s + y * c;
+}
+
+void attention(uint head) {
+    uint lane = gl_LocalInvocationIndex;
+    uint stride = a.aux * a.n;
+    uint kv = (head / (a.m / a.aux)) * a.n;
+    if (lane < a.n) query[lane] = arena[a.x + head * a.n + lane];
+    barrier();
+
+    // Eight neighboring lanes cooperate on each key, sixteen keys per tile.
+    float peak = -3.402823466e38;
+    float scale = inversesqrt(float(a.n));
+    for (uint tile = 0u; tile <= a.pos; tile += 16u) {
+        uint t = tile + lane / 8u;
+        float sum = 0.0;
+        if (t <= a.pos) {
+            uint key = a.y + t * stride + kv;
+            for (uint i = lane & 7u; i < a.n; i += 8u)
+                sum += query[i] * arena[key + i];
+        }
+        partial[lane] = sum;
+        barrier();
+        if (lane < 16u && tile + lane <= a.pos) {
+            float dotProduct = 0.0;
+            for (uint j = 0u; j < 8u; ++j) dotProduct += partial[lane * 8u + j];
+            float score = dotProduct * scale;
+            scores[tile + lane] = score;
+            peak = max(peak, score);
+        }
+        barrier();
+    }
+    peak = reduceGroup(peak, true);
+    float denom = 0.0;
+    for (uint t = lane; t <= a.pos; t += 128u) {
+        float p = exp(scores[t] - peak);
+        scores[t] = p;
+        denom += p;
+    }
+    barrier(); // Everyone has read the peak before partial is reused.
+    denom = reduceGroup(denom, false);
+    if (lane < a.n) {
+        uint value = a.w + kv + lane;
+        float sum = 0.0;
+        for (uint t = 0u; t <= a.pos; ++t)
+            sum += scores[t] * arena[value + t * stride];
+        arena[a.dst + head * a.n + lane] = sum / denom;
+    }
+}
+
+void main() {
+    uint group = gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.y;
+    uint i = group * 128u + gl_LocalInvocationIndex;
+    switch (op) {
+    case Embed: if (i < a.n) embed(i); break;
+    case Gemv: if (group < a.m) gemv(group); break;
+    case Norm: rmsNorm(group); break;
+    case Rope: rope(group); break;
+    case Attention: attention(group); break;
+    case Add: if (i < a.n) arena[a.dst + i] = arena[a.x + i] + arena[a.y + i]; break;
+    case Swiglu:
+        if (i < a.n) {
+            float x = arena[a.x + i];
+            arena[a.dst + i] = (x / (1.0 + exp(-x))) * arena[a.y + i];
+        }
+        break;
+    }
+}

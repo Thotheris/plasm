@@ -1,0 +1,7 @@
+RDNA2_OP(Embed, 0u)
+RDNA2_OP(Gemv, 1u)
+RDNA2_OP(Norm, 2u)
+RDNA2_OP(Rope, 3u)
+RDNA2_OP(Attention, 4u)
+RDNA2_OP(Add, 5u)
+RDNA2_OP(Swiglu, 6u)

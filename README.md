@@ -90,6 +90,8 @@ plasm/
 
 ## Build & Verify
 
+**Opt-in Linux RDNA2 (gfx1030):** [Run Qwen3-0.6B on CPU or Vulkan, check parity and see the Qwen4 roadmap](docs/RDNA2_IMPLEMENTATION.md).
+
 ### Everything (no GPU needed)
 ```bash
 make -j verify   # assemble & statically verify every kernel, link & check every engine, all arches
