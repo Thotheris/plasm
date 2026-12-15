@@ -75,9 +75,13 @@ At every checkpoint compare all 151,936 logits, require finite values and assert
 
 Expand the same file with `llama_model_quantize` and `LLAMA_FTYPE_ALL_F32`; do not substitute the original training weights. Use single-token steps, FP32 KV and no flash attention. Direct libllama Q8_0 also quantizes activations, hence the separate bound. A pass there cannot excuse failure against F32. On divergence record the first position, top-two gap and worst logit, then compare layer outputs and cache entries at that prefix. Fix the first mismatch rather than relaxing thresholds.
 
-### Phase 3 — establish cost before optimizing
+### Phase 3 — measure greedy generation and full-logits steps
 
-The optional `rdna2/build/bench` compares the existing Qwen3 engine with the pinned llama.cpp build on CPU and RX 6900 XT Vulkan. See the [benchmark results and reproduction commands](RDNA2_BENCHMARKS.md). This is a baseline, not an engine optimization.
+For greedy generation, the runner uses `Session::step_greedy`. On Vulkan the GPU selects the next token in the same submission as the forward pass. The host reads one FP32 word for the result. The parity checks still read all logits so they can detect errors even when the winning ID matches. Both paths reject any non-finite logit and choose the lowest token ID on ties, including `+0.0` versus `-0.0`.
+
+The Vulkan reduction follows the two-stage design of upstream ROCm/plasm’s [first](https://github.com/ROCm/plasm/blob/e91e171597c3bfdf67f2ba8bc1457adb92fa9f50/arch/gfx1201/engines/qwen4-dflash2/q4_kernels/k_argmax_s1.asm) and [second](https://github.com/ROCm/plasm/blob/e91e171597c3bfdf67f2ba8bc1457adb92fa9f50/arch/gfx1201/engines/qwen4-dflash2/q4_kernels/k_argmax_s2.asm) argmax kernels. First, 128 workgroups of 128 threads scan the logits in grid-strided order. Each group writes only its winning ID to reused scratch space. One final workgroup reads the candidate IDs and compares their original logits.
+
+The optional `rdna2/build/bench` compares Qwen3 with the pinned llama.cpp build on CPU and RX 6900 XT Vulkan. Keep greedy generation separate from full-logits steps without sampling. `first_step_ms` includes the forward pass for the final prompt token and selection of the first generated token. The older `first_select_ms` timed selection alone. See the [benchmark results and reproduction commands](RDNA2_BENCHMARKS.md).
 
 ## Roadmap — not current engine features
 

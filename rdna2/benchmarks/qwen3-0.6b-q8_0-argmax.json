@@ -1,0 +1,322 @@
+{
+  "base": "e4610e12d8ba76778623583d4d34e9e1b657ca00",
+  "llama": "08c00f2becc85024ef5cb4d705e402bf9a65b0a0",
+  "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
+  "benchmark_sha256": "268eb9a74bdb2c226b58bb36c3906c2f45b53842e3358a608f7860479ec92419",
+  "shader_sha256": "94a070d9389382290d89136eafd62e66c764c409e8dab7644cc56cc47bbb26e1",
+  "provenance": {
+    "context": "Two Plasm Vulkan sessions: host greedy scan of full step logits vs GPU step_greedy. No llama.cpp comparison.",
+    "direct_chat": "Plasm Vulkan CLI without an example.",
+    "sustained": {
+      "comparison": "Plasm Vulkan GPU greedy vs pinned llama.cpp Vulkan with host greedy selection.",
+      "order": ["3 llama.cpp","6 Plasm","3 llama.cpp"],
+      "context_tokens": 512,
+      "timing": "128 predictions after the untimed first prediction.",
+      "hashes": "SHA-256 of consecutive little-endian uint32 token IDs; generated hashes include all 129 predictions."
+    },
+    "short_controls": {
+      "host-before/host-after": "Plasm Vulkan host scan using host-bench preserved from base before edits.",
+      "host_bench_sha256": "9097e7ee47e29e2a9cfd805f21d85dd6648001037003976b19d32948b9285c39",
+      "device-repeat": "Plasm Vulkan GPU greedy.",
+      "cpu/vulkan": "Pinned llama.cpp before and after Plasm on each backend; stock llama-bench runs reported separately."
+    }
+  },
+  "context": [
+    {"context":1024,"prompt_tokens":1013,"sampled_tokens":12,"matched_tokens":12,"position":1024,"expected":"[336,219,499]","actual":"[123,456,789]\n\n","agreement":true,"retrieval":false,"full":true,"overflow_rejected":true,"reset":true},
+    {"context":2048,"prompt_tokens":2037,"sampled_tokens":12,"matched_tokens":12,"position":2048,"expected":"[910,791,945]","actual":"[123,456,789]\n\n","agreement":true,"retrieval":false,"full":true,"overflow_rejected":true,"reset":true}
+  ],
+  "measurements": {
+    "host-before": {
+      "rss_peak_bytes": 693538816,
+      "drm_peak_bytes": {
+        "vram": 693571584,
+        "gtt": 2101248
+      },
+      "gpu_active_median": {
+        "busy_pct": 15.5,
+        "sclk_hz": 415000000.0,
+        "mclk_hz": 1000000000.0
+      },
+      "preflight_cpu_pct": 0.8474576271186418,
+      "preflight_gpu_pct": 0.3333333333333333,
+      "started_unix": 1797376365.336755,
+      "results": {
+        "engine": "plasm",
+        "backend": "vulkan",
+        "pp": 8,
+        "tg": 4,
+        "load_ms": 337.092334,
+        "samples": [
+          {"index":0,"pp_ts":268.221609924,"tg_ts":361.402306,"ttft_ms":182.741494,"first_id":12095,"first_select_ms":162.235128,"greedy_ts":5.92099857617,"generated":[12095,13,576,6722,315],"pp_id":262,"tg_id":271,"input_hash":"eb23ea449cbceb55"},
+          {"index":1,"pp_ts":270.530710917,"tg_ts":222.144767747,"ttft_ms":175.802584,"first_id":12095,"first_select_ms":156.545458,"greedy_ts":5.98723044688,"generated":[12095,13,576,6722,315],"pp_id":82699,"tg_id":11,"input_hash":"6799627a7975f477"},
+          {"index":2,"pp_ts":298.607585364,"tg_ts":315.195711321,"ttft_ms":177.985032,"first_id":12095,"first_select_ms":162.753136,"greedy_ts":6.04420555756,"generated":[12095,13,576,6722,315],"pp_id":311,"tg_id":9370,"input_hash":"af489ddeefedcfa7"},
+          {"index":3,"pp_ts":383.209374681,"tg_ts":248.896672164,"ttft_ms":178.247942,"first_id":12095,"first_select_ms":162.176796,"greedy_ts":6.04218163614,"generated":[12095,13,576,6722,315],"pp_id":220,"tg_id":198,"input_hash":"dfe98acb0f09764b"},
+          {"index":4,"pp_ts":319.981377084,"tg_ts":231.276758721,"ttft_ms":180.289401,"first_id":12095,"first_select_ms":160.737885,"greedy_ts":6.05599739154,"generated":[12095,13,576,6722,315],"pp_id":11,"tg_id":9370,"input_hash":"937ee4430ccaf2cc"},
+          {"index":5,"pp_ts":353.207822405,"tg_ts":312.302688138,"ttft_ms":182.218559,"first_id":12095,"first_select_ms":161.477524,"greedy_ts":6.04663062068,"generated":[12095,13,576,6722,315],"pp_id":8,"tg_id":37029,"input_hash":"61a8047f2e9c4c3c"}
+        ]
+      }
+    },
+    "device-repeat": {
+      "rss_peak_bytes": 693342208,
+      "drm_peak_bytes": {
+        "vram": 693571584,
+        "gtt": 2101248
+      },
+      "gpu_active_median": {
+        "busy_pct": 51,
+        "sclk_hz": 1055000000,
+        "mclk_hz": 1000000000
+      },
+      "preflight_cpu_pct": 0.21097046413501852,
+      "preflight_gpu_pct": 1,
+      "started_unix": 1797376373.7286136,
+      "results": {
+        "engine": "plasm",
+        "backend": "vulkan",
+        "pp": 8,
+        "tg": 4,
+        "load_ms": 319.219178,
+        "samples": [
+          {"index":0,"pp_ts":413.413276437,"tg_ts":238.65969669,"ttft_ms":16.521816,"first_id":12095,"first_step_ms":2.506289,"greedy_ts":401.82476663,"generated":[12095,13,576,6722,315],"pp_id":262,"tg_id":271,"input_hash":"eb23ea449cbceb55"},
+          {"index":1,"pp_ts":430.779055845,"tg_ts":198.565217381,"ttft_ms":17.730706,"first_id":12095,"first_step_ms":2.497779,"greedy_ts":404.829699278,"generated":[12095,13,576,6722,315],"pp_id":82699,"tg_id":11,"input_hash":"6799627a7975f477"},
+          {"index":2,"pp_ts":432.022454799,"tg_ts":281.946136023,"ttft_ms":17.597187,"first_id":12095,"first_step_ms":2.49508,"greedy_ts":403.812922761,"generated":[12095,13,576,6722,315],"pp_id":311,"tg_id":9370,"input_hash":"af489ddeefedcfa7"},
+          {"index":3,"pp_ts":433.242103377,"tg_ts":207.644903958,"ttft_ms":21.176915,"first_id":12095,"first_step_ms":2.47529,"greedy_ts":408.598631317,"generated":[12095,13,576,6722,315],"pp_id":220,"tg_id":198,"input_hash":"dfe98acb0f09764b"},
+          {"index":4,"pp_ts":435.674889812,"tg_ts":306.264244637,"ttft_ms":22.910105,"first_id":12095,"first_step_ms":2.72644,"greedy_ts":413.878291018,"generated":[12095,13,576,6722,315],"pp_id":11,"tg_id":9370,"input_hash":"937ee4430ccaf2cc"},
+          {"index":5,"pp_ts":439.631795183,"tg_ts":231.000017556,"ttft_ms":16.085197,"first_id":12095,"first_step_ms":2.517029,"greedy_ts":403.199509064,"generated":[12095,13,576,6722,315],"pp_id":8,"tg_id":37029,"input_hash":"61a8047f2e9c4c3c"}
+        ]
+      }
+    },
+    "host-after": {
+      "rss_peak_bytes": 693374976,
+      "drm_peak_bytes": {
+        "vram": 693571584,
+        "gtt": 2101248
+      },
+      "gpu_active_median": {
+        "busy_pct": 10,
+        "sclk_hz": 115000000,
+        "mclk_hz": 673000000
+      },
+      "preflight_cpu_pct": 0.42105263157894424,
+      "preflight_gpu_pct": 0,
+      "started_unix": 1797376377.014784,
+      "results": {
+        "engine": "plasm",
+        "backend": "vulkan",
+        "pp": 8,
+        "tg": 4,
+        "load_ms": 325.185093,
+        "samples": [
+          {"index":0,"pp_ts":347.997755762,"tg_ts":246.64035754,"ttft_ms":177.278798,"first_id":12095,"first_select_ms":161.070952,"greedy_ts":6.07099149419,"generated":[12095,13,576,6722,315],"pp_id":262,"tg_id":271,"input_hash":"eb23ea449cbceb55"},
+          {"index":1,"pp_ts":350.635054871,"tg_ts":254.742736584,"ttft_ms":179.061516,"first_id":12095,"first_select_ms":159.948571,"greedy_ts":6.05954665905,"generated":[12095,13,576,6722,315],"pp_id":82699,"tg_id":11,"input_hash":"6799627a7975f477"},
+          {"index":2,"pp_ts":347.706732841,"tg_ts":249.072112977,"ttft_ms":180.941325,"first_id":12095,"first_select_ms":161.42063,"greedy_ts":6.06524122823,"generated":[12095,13,576,6722,315],"pp_id":311,"tg_id":9370,"input_hash":"af489ddeefedcfa7"},
+          {"index":3,"pp_ts":351.707500347,"tg_ts":258.29137928,"ttft_ms":174.836256,"first_id":12095,"first_select_ms":159.23204,"greedy_ts":6.04671114898,"generated":[12095,13,576,6722,315],"pp_id":220,"tg_id":198,"input_hash":"dfe98acb0f09764b"},
+          {"index":4,"pp_ts":329.875903984,"tg_ts":227.786216941,"ttft_ms":180.447494,"first_id":12095,"first_select_ms":160.917929,"greedy_ts":6.06639072263,"generated":[12095,13,576,6722,315],"pp_id":11,"tg_id":9370,"input_hash":"937ee4430ccaf2cc"},
+          {"index":5,"pp_ts":347.158712067,"tg_ts":244.722617925,"ttft_ms":178.501704,"first_id":12095,"first_select_ms":159.527809,"greedy_ts":6.0375071255,"generated":[12095,13,576,6722,315],"pp_id":8,"tg_id":37029,"input_hash":"61a8047f2e9c4c3c"}
+        ]
+      }
+    },
+    "cpu-before": {
+      "rss_peak_bytes": 845324288,
+      "drm_peak_bytes": {
+        "vram": 0,
+        "gtt": 0
+      },
+      "gpu_active_median": null,
+      "preflight_cpu_pct": 0.8421052631578996,
+      "preflight_gpu_pct": 12,
+      "started_unix": 1797376421.7239523,
+      "results": {
+        "engine": "llama",
+        "backend": "cpu",
+        "pp": 512,
+        "tg": 128,
+        "load_ms": 111.127249,
+        "samples": [
+          {"index":0,"pp_ts":79.5156396873,"tg_ts":83.0802928296,"ttft_ms":60.288646,"first_id":12095,"first_step_ms":12.234305,"greedy_ts":81.6196605438,"generated":[12095,13,576,6722,315],"pp_id":198,"tg_id":13,"input_hash":"af1604503e560f54"},
+          {"index":1,"pp_ts":80.2630893642,"tg_ts":83.1095407667,"ttft_ms":60.577664,"first_id":12095,"first_step_ms":12.354454,"greedy_ts":80.9531767028,"generated":[12095,13,576,6722,315],"pp_id":220,"tg_id":220,"input_hash":"f9475a889b70cac9"},
+          {"index":2,"pp_ts":78.7163235179,"tg_ts":83.6102110512,"ttft_ms":59.724093,"first_id":12095,"first_step_ms":12.068894,"greedy_ts":82.1921822125,"generated":[12095,13,576,6722,315],"pp_id":39,"tg_id":220,"input_hash":"e8d58c51aae06af3"}
+        ]
+      }
+    },
+    "cpu-plasm": {
+      "rss_peak_bytes": 786276352,
+      "drm_peak_bytes": {
+        "vram": 0,
+        "gtt": 0
+      },
+      "gpu_active_median": null,
+      "preflight_cpu_pct": 1.2684989429175508,
+      "preflight_gpu_pct": 11.666666666666666,
+      "started_unix": 1797376446.7210314,
+      "results": {
+        "engine": "plasm",
+        "backend": "cpu",
+        "pp": 512,
+        "tg": 128,
+        "load_ms": 198.500011,
+        "samples": [
+          {"index":0,"pp_ts":32.7204685323,"tg_ts":33.5161083943,"ttft_ms":146.435846,"first_id":12095,"first_step_ms":29.050576,"greedy_ts":34.260569964,"generated":[12095,13,576,6722,315],"pp_id":198,"tg_id":13,"input_hash":"af1604503e560f54"},
+          {"index":1,"pp_ts":32.3612700092,"tg_ts":33.5749690103,"ttft_ms":143.78925,"first_id":12095,"first_step_ms":28.871004,"greedy_ts":34.457258764,"generated":[12095,13,576,6722,315],"pp_id":220,"tg_id":220,"input_hash":"f9475a889b70cac9"},
+          {"index":2,"pp_ts":31.9462166355,"tg_ts":33.8858513254,"ttft_ms":144.295772,"first_id":12095,"first_step_ms":29.166262,"greedy_ts":34.2791525703,"generated":[12095,13,576,6722,315],"pp_id":39,"tg_id":13,"input_hash":"e8d58c51aae06af3"},
+          {"index":3,"pp_ts":32.4116198131,"tg_ts":33.7546511358,"ttft_ms":145.180165,"first_id":12095,"first_step_ms":29.461071,"greedy_ts":34.3751102958,"generated":[12095,13,576,6722,315],"pp_id":287,"tg_id":198,"input_hash":"0d893dd578f74bfd"},
+          {"index":4,"pp_ts":27.4192216811,"tg_ts":25.6728794822,"ttft_ms":193.708031,"first_id":12095,"first_step_ms":39.050962,"greedy_ts":25.5065671184,"generated":[12095,13,576,6722,315],"pp_id":1506,"tg_id":151645,"input_hash":"bc1e23e207fcb9fd"},
+          {"index":5,"pp_ts":25.1178572642,"tg_ts":25.6697335665,"ttft_ms":193.099111,"first_id":12095,"first_step_ms":39.04479,"greedy_ts":25.7178048285,"generated":[12095,13,576,6722,315],"pp_id":198,"tg_id":77047,"input_hash":"7302d9547138f912"}
+        ]
+      }
+    },
+    "cpu-after": {
+      "rss_peak_bytes": 845332480,
+      "drm_peak_bytes": {
+        "vram": 0,
+        "gtt": 0
+      },
+      "gpu_active_median": null,
+      "preflight_cpu_pct": 13.771186440677962,
+      "preflight_gpu_pct": 0.3333333333333333,
+      "started_unix": 1797376576.955043,
+      "results": {
+        "engine": "llama",
+        "backend": "cpu",
+        "pp": 512,
+        "tg": 128,
+        "load_ms": 111.466594,
+        "samples": [
+          {"index":3,"pp_ts":79.0910182594,"tg_ts":79.5586179369,"ttft_ms":95.607695,"first_id":12095,"first_step_ms":14.839978,"greedy_ts":71.8839227042,"generated":[12095,13,576,6722,315],"pp_id":287,"tg_id":198,"input_hash":"0d893dd578f74bfd"},
+          {"index":4,"pp_ts":77.9332040019,"tg_ts":79.68394211,"ttft_ms":62.939109,"first_id":12095,"first_step_ms":12.91802,"greedy_ts":76.7105179786,"generated":[12095,13,576,6722,315],"pp_id":1506,"tg_id":151645,"input_hash":"bc1e23e207fcb9fd"},
+          {"index":5,"pp_ts":76.6552358244,"tg_ts":78.1953459822,"ttft_ms":66.122736,"first_id":12095,"first_step_ms":13.334359,"greedy_ts":72.8775674721,"generated":[12095,13,576,6722,315],"pp_id":198,"tg_id":77047,"input_hash":"7302d9547138f912"}
+        ]
+      }
+    },
+    "cpu-stock": {
+      "rss_peak_bytes": 853557248,
+      "drm_peak_bytes": {
+        "vram": 69632,
+        "gtt": 331120640
+      },
+      "gpu_active_median": null,
+      "preflight_cpu_pct": 14.255319148936174,
+      "preflight_gpu_pct": 1,
+      "started_unix": 1797376602.654198,
+      "results": [
+        {"n_prompt":512,"n_gen":0,"n_batch":2048,"n_ubatch":512,"n_gpu_layers":0,"samples_ns":[673081540,671313590,672305188,668793070,677082552,669208888],"samples_ts":[760.68,762.684,761.559,765.558,756.185,765.082]},
+        {"n_prompt":0,"n_gen":128,"n_batch":2048,"n_ubatch":512,"n_gpu_layers":0,"samples_ns":[1603033329,1601107426,1590855019,1636346185,1514069874,1530902535],"samples_ts":[79.8486,79.9447,80.4599,78.2231,84.5404,83.6108]}
+      ]
+    },
+    "vulkan-before": {
+      "rss_peak_bytes": 738250752,
+      "drm_peak_bytes": {
+        "vram": 756453376,
+        "gtt": 2764800
+      },
+      "gpu_active_median": {
+        "busy_pct": 96,
+        "sclk_hz": 2638000000,
+        "mclk_hz": 1000000000
+      },
+      "preflight_cpu_pct": 0.21052631578947212,
+      "preflight_gpu_pct": 0.3333333333333333,
+      "started_unix": 1797376385.37511,
+      "results": {
+        "engine": "llama",
+        "backend": "vulkan",
+        "pp": 512,
+        "tg": 128,
+        "load_ms": 245.979306,
+        "samples": [
+          {"index":0,"pp_ts":355.128595789,"tg_ts":378.448875189,"ttft_ms":13.757636,"first_id":12095,"first_step_ms":3.026299,"greedy_ts":321.224069287,"generated":[12095,13,576,6722,315],"pp_id":198,"tg_id":13,"input_hash":"af1604503e560f54"},
+          {"index":1,"pp_ts":354.391260657,"tg_ts":373.414284571,"ttft_ms":13.876116,"first_id":12095,"first_step_ms":3.087009,"greedy_ts":321.36885134,"generated":[12095,13,576,6722,315],"pp_id":220,"tg_id":220,"input_hash":"f9475a889b70cac9"},
+          {"index":2,"pp_ts":353.287701944,"tg_ts":377.271774782,"ttft_ms":13.718046,"first_id":12095,"first_step_ms":3.037509,"greedy_ts":322.342865307,"generated":[12095,13,576,6722,315],"pp_id":39,"tg_id":13,"input_hash":"e8d58c51aae06af3"}
+        ]
+      }
+    },
+    "vulkan-plasm": {
+      "rss_peak_bytes": 693391360,
+      "drm_peak_bytes": {
+        "vram": 752291840,
+        "gtt": 2101248
+      },
+      "gpu_active_median": {
+        "busy_pct": 98,
+        "sclk_hz": 2646000000,
+        "mclk_hz": 1000000000
+      },
+      "preflight_cpu_pct": 1.0570824524312905,
+      "preflight_gpu_pct": 2.3333333333333335,
+      "started_unix": 1797376391.820595,
+      "results": {
+        "engine": "plasm",
+        "backend": "vulkan",
+        "pp": 512,
+        "tg": 128,
+        "load_ms": 335.144415,
+        "samples": [
+          {"index":0,"pp_ts":207.521847672,"tg_ts":345.096698414,"ttft_ms":20.104195,"first_id":12095,"first_step_ms":2.47411,"greedy_ts":407.635959076,"generated":[12095,13,576,6722,315],"pp_id":198,"tg_id":13,"input_hash":"af1604503e560f54"},
+          {"index":1,"pp_ts":207.699139106,"tg_ts":347.253026987,"ttft_ms":18.510765,"first_id":12095,"first_step_ms":2.786419,"greedy_ts":404.860881198,"generated":[12095,13,576,6722,315],"pp_id":220,"tg_id":220,"input_hash":"f9475a889b70cac9"},
+          {"index":2,"pp_ts":208.030591939,"tg_ts":339.485183238,"ttft_ms":23.280313,"first_id":12095,"first_step_ms":3.050949,"greedy_ts":396.905447299,"generated":[12095,13,576,6722,315],"pp_id":39,"tg_id":13,"input_hash":"e8d58c51aae06af3"},
+          {"index":3,"pp_ts":207.759163293,"tg_ts":341.826466779,"ttft_ms":21.997633,"first_id":12095,"first_step_ms":3.028709,"greedy_ts":412.832186709,"generated":[12095,13,576,6722,315],"pp_id":287,"tg_id":198,"input_hash":"0d893dd578f74bfd"},
+          {"index":4,"pp_ts":207.667205451,"tg_ts":346.240385026,"ttft_ms":16.486995,"first_id":12095,"first_step_ms":2.504989,"greedy_ts":400.190210407,"generated":[12095,13,576,6722,315],"pp_id":1506,"tg_id":151645,"input_hash":"bc1e23e207fcb9fd"},
+          {"index":5,"pp_ts":207.222340133,"tg_ts":345.282338488,"ttft_ms":20.385293,"first_id":12095,"first_step_ms":2.483799,"greedy_ts":407.187013666,"generated":[12095,13,576,6722,315],"pp_id":198,"tg_id":77047,"input_hash":"7302d9547138f912"}
+        ]
+      }
+    },
+    "vulkan-after": {
+      "rss_peak_bytes": 738336768,
+      "drm_peak_bytes": {
+        "vram": 756453376,
+        "gtt": 2764800
+      },
+      "gpu_active_median": {
+        "busy_pct": 96.0,
+        "sclk_hz": 2635000000.0,
+        "mclk_hz": 1000000000.0
+      },
+      "preflight_cpu_pct": 0.42553191489361764,
+      "preflight_gpu_pct": 0.3333333333333333,
+      "started_unix": 1797376411.9593706,
+      "results": {
+        "engine": "llama",
+        "backend": "vulkan",
+        "pp": 512,
+        "tg": 128,
+        "load_ms": 240.771846,
+        "samples": [
+          {"index":3,"pp_ts":352.352509262,"tg_ts":376.230210328,"ttft_ms":14.154205,"first_id":12095,"first_step_ms":3.071409,"greedy_ts":317.199634745,"generated":[12095,13,576,6722,315],"pp_id":287,"tg_id":198,"input_hash":"0d893dd578f74bfd"},
+          {"index":4,"pp_ts":352.480642935,"tg_ts":375.524709969,"ttft_ms":13.941525,"first_id":12095,"first_step_ms":3.128489,"greedy_ts":318.143948206,"generated":[12095,13,576,6722,315],"pp_id":1506,"tg_id":151645,"input_hash":"bc1e23e207fcb9fd"},
+          {"index":5,"pp_ts":350.403976159,"tg_ts":368.579079245,"ttft_ms":14.305195,"first_id":12095,"first_step_ms":3.204939,"greedy_ts":315.036164183,"generated":[12095,13,576,6722,315],"pp_id":198,"tg_id":77047,"input_hash":"7302d9547138f912"}
+        ]
+      }
+    },
+    "vulkan-stock": {
+      "rss_peak_bytes": 742420480,
+      "drm_peak_bytes": {
+        "vram": 1081298944,
+        "gtt": 16371712
+      },
+      "gpu_active_median": {
+        "busy_pct": 96.0,
+        "sclk_hz": 2634000000.0,
+        "mclk_hz": 1000000000.0
+      },
+      "preflight_cpu_pct": 1.5021459227467782,
+      "preflight_gpu_pct": 9.666666666666666,
+      "started_unix": 1797376418.4413412,
+      "results": [
+        {"n_prompt":512,"n_gen":0,"n_batch":2048,"n_ubatch":512,"n_gpu_layers":99,"samples_ns":[56097039,51660541,41423345,33424818,33042948,32856188],"samples_ts":[9127.04,9910.85,12360.2,15318,15495,15583.1]},
+        {"n_prompt":0,"n_gen":128,"n_batch":2048,"n_ubatch":512,"n_gpu_layers":99,"samples_ns":[334626047,327219409,333588366,324585440,327530088,329015977],"samples_ts":[382.517,391.175,383.706,394.349,390.804,389.039]}
+      ]
+    }
+  },
+  "direct_chat": [
+    {"context":1024,"prompt":1013,"expected":"336,219,499","actual":"336,219,499","retrieval":true},
+    {"context":2048,"prompt":2037,"expected":"910,791,945","actual":"910,791,945","retrieval":true}
+  ],
+  "sustained": [
+    {"index":0,"topic":"the water cycle","prompt_tokens":34,"prompt_ids_sha256":"a64f2c5734c97f5bf624c019c33d0a08d56a626a0851d184932d0c52cefd6ba4","generated_sha256":"25305c64e8c8cfa5e6cd623a13eb667e054dd9873feabca22579910982e53240","timed_tokens":128,"plasm_ms":428.459225,"llama_ms":411.507443,"plasm_ts":298.744880566,"llama_ts":311.051482002},
+    {"index":1,"topic":"how bicycles work","prompt_tokens":34,"prompt_ids_sha256":"c474e00428dfcc95c0126737555e49696d12b329a3a317a4b0775ac74432b5b0","generated_sha256":"78f5b4fa72865b8519f9937db4ca8b6e05d138e32bf71edd7fb3c7064890b3bd","timed_tokens":128,"plasm_ms":429.544973,"llama_ms":409.288805,"plasm_ts":297.989752053,"llama_ts":312.737603463},
+    {"index":2,"topic":"photosynthesis","prompt_tokens":33,"prompt_ids_sha256":"113401ae712a23335e12b4c1199c645d9ee6b7175140169b3965696411f1e339","generated_sha256":"2f15f8eff4eeccb513a48fe133b769143136c78d4a78fa3e1ed76dd144da5948","timed_tokens":128,"plasm_ms":422.75401,"llama_ms":412.814612,"plasm_ts":302.776548471,"llama_ts":310.066543865},
+    {"index":3,"topic":"the phases of the moon","prompt_tokens":36,"prompt_ids_sha256":"38a8f2cb9d5b5d24913cd8a3954e711839df116562f5fb90856c290983da6132","generated_sha256":"016776d99dc62e14dd6ca79295f1f7979bab551064b187ea5b13430ec6dc4507","timed_tokens":128,"plasm_ms":433.676638,"llama_ms":402.893508,"plasm_ts":295.150784673,"llama_ts":317.701818119},
+    {"index":4,"topic":"how bread rises","prompt_tokens":34,"prompt_ids_sha256":"3db668239bb65d35525534b42969917c9a6e7c449ce74f36b8b24977e04d403c","generated_sha256":"9d4da1f321c533b2e3473bb379b8422539da0fa1ae244ea3e4208e1256a52ef4","timed_tokens":128,"plasm_ms":423.504869,"llama_ms":403.898537,"plasm_ts":302.239736469,"llama_ts":316.91127418},
+    {"index":5,"topic":"the history of printing","prompt_tokens":35,"prompt_ids_sha256":"496c5daa0cf6c60ee104934fd4df8f89b2a9d51a05c55259a7c969b989842440","generated_sha256":"a67e44af1964c4ce440177e2d0394ee69eb486c500690d3dc17b19c72ddd0990","timed_tokens":128,"plasm_ms":418.441484,"llama_ms":402.013169,"plasm_ts":305.897012831,"llama_ts":318.397529908}
+  ]
+}

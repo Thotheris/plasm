@@ -1,113 +1,119 @@
 # Qwen3-0.6B Q8_0 on CPU and RX 6900 XT
 
-**Greedy selection took 160 ms of Plasm's 175 ms to first token on Vulkan.**
-With selection on every step, Plasm generated **6.1 tokens/s** versus **311.5**
-for llama.cpp. Feeding predetermined tokens instead gave 331.6 versus 365.4
-tokens/s. That smaller gap does not describe interactive generation.
+**On six autoregressive Vulkan chat samples, Plasm generated 300.5 tokens/s
+versus llama.cpp's 314.8** (medians, 95.45% of llama.cpp throughput).
+All **774 generated IDs** matched, including the first token of each reply.
+Plasm selected on-device; libllama used the same host greedy scan as in the
+[earlier comparison](../rdna2/benchmarks/qwen3-0.6b-q8_0.json).
 
-A separate probe held the synchronized first-token logits fixed. Scanning
-151,936 floats directly in mapped VRAM took **160.1 ms**; copying them with
-`memcpy` to a preallocated host buffer and scanning there took **24.6 ms**.
-Scanning that host buffer alone took **0.406 ms**. All returned ID 12095
-(medians of six repetitions after one warmup). The cost follows the read
-path, not the argmax arithmetic. Next test a GPU argmax returning only the ID,
-preserving tie and nonfinite checks. No engine optimization was applied.
+This longer probe was separate from the checked-in `bench` adapter. It used
+a 512-token context, resetting before every prompt. Each process warmed up
+with `What is rain?` and four steps after the first prediction. llama.cpp ran
+topics 0–2 before Plasm ran all six, then 3–5 after. See the
+[new samples and topics](../rdna2/benchmarks/qwen3-0.6b-q8_0-argmax.json)
+for the 2026-12-15 runs. SHA-256 hashes of token ID arrays use little-endian
+`uint32` values. The exact prompt was (escaped newlines):
 
-[Raw samples, revisions and model SHA-256](../rdna2/benchmarks/qwen3-0.6b-q8_0.json)
-cover engine `ffcb4dbfc498` and harness `f89d4fe7ce95` on 2026-12-15.
+```text
+<|im_start|>user\nWrite a detailed 500-word explanation of {topic} for a curious student. Use concrete examples.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
+```
+
+Only the **next 128 greedy steps** were timed, feeding back each prediction.
+The short benchmark shows why duration matters: moving selection from mapped
+VRAM on the host to the GPU took Plasm from **6.1 to 406.0 tokens/s** over
+four steps, ahead of llama.cpp's 319.7. Separate short controls reproduced
+the gain (host 6.04, device 404.32, host 6.06), not a sustained lead.
 
 ## Matched single-sequence measurements
 
-Medians of six samples. Rates are tokens/s; latencies are milliseconds.
+Medians of six samples; rates in tokens/s, latencies in ms.
 
-| Device | Engine | Serial PP512 | Serial TG128 | Loaded TTFT | First selection | Greedy |
+| Device | Engine | Serial PP512 | Serial TG128 | Loaded TTFT | First step | Greedy (4) |
 |---|---|---:|---:|---:|---:|---:|
-| CPU | Plasm | 25.1 | 25.9 | 192.6 | 0.407 | 25.8 |
-| CPU | llama.cpp | 76.9 | 80.4 | 62.5 | 0.403 | 78.1 |
-| Vulkan | Plasm | 203.3 | 331.6 | 175.0 | 160.000 | 6.1 |
-| Vulkan | llama.cpp | 343.5 | 365.4 | 14.2 | 0.407 | 311.5 |
+| CPU | Plasm | 32.2 | 33.5 | 145.81 | 29.31 | 34.3 |
+| CPU | llama.cpp | 78.9 | 81.4 | 61.76 | 12.64 | 78.8 |
+| Vulkan | Plasm | 207.7 | 345.2 | 20.24 | 2.65 | 406.0 |
+| Vulkan | llama.cpp | 352.9 | 375.9 | 13.91 | 3.08 | 319.7 |
 
-- After warmup, PP512 and TG128 each start with an empty cache. Both feed
-  seeded IDs one at a time, returning host-readable logits at every position.
-  The final argmax is outside the timer. TG does not extend the PP context.
-- Loaded time to first token (TTFT) includes tokenizing `The capital of France is`,
-  five forward steps and first selection, not model load. Greedy throughput
-  covers the **next four** steps including selection, not a long generation.
-- Both engines produced `[12095, 13, 576, 6722, 315]` in every continuation.
-  All PP endpoints and all Vulkan TG endpoints matched. CPU TG seed 2 differed
-  at the final argmax (Plasm 13, llama.cpp 220); CPU TG matched 5/6.
+- After warmup, PP and TG each start with an empty cache and feed seeded IDs
+  one at a time with host-readable logits. Final selection is outside the
+  timer. TG neither extends PP nor feeds back predictions.
+- Loaded TTFT includes tokenizing `The capital of France is`, five forward
+  steps and first selection, not load. `first_step_ms` includes the final
+  prompt token's forward pass **and** selection, not isolated argmax time.
+  Greedy times the next four predictions. All runs gave `[12095, 13, 576, 6722, 315]`.
+- All PP and Vulkan TG endpoints matched. CPU TG matched 5/6; seed 2 again
+  ended at Plasm 13 versus llama.cpp Q8_0 220. Timing retained. In the earlier
+  replay, expanding those weights to F32 in llama.cpp matched Plasm CPU at
+  all 128 positions; direct CPU Q8_0 differed at ten.
+- Two Plasm Vulkan sessions (host scan of full logits vs. on-device greedy
+  selection) agreed at all 12 sampled positions at each context capacity
+  (1,024 and 2,048 tokens). Both copied the raw few-shot prompt's example
+  `[123,456,789]`. Independent Plasm CLI `--chat` runs without the example
+  retrieved the test codes correctly at both lengths.
 
-Replaying seed 2's TG stream against llama.cpp with the same Q8_0 weights
-expanded to F32, Plasm CPU matched all 128 argmaxes (maximum logit error
-0.000037). The original llama.cpp CPU Q8_0 path disagreed at 10 positions,
-starting at position 0. At position 127 the logit difference for IDs 13 minus
-220 was +0.03428 for both Plasm and F32 but −0.00743 for direct Q8_0.
-Endpoint agreement is not a guarantee of identical intermediate predictions.
+### Uncertainty
 
-Ratio of medians with 95% paired bootstrap intervals (20,000 resamples,
-seed 9800). Rates use llama.cpp / Plasm; latency uses Plasm / llama.cpp.
+Plasm speedup over llama.cpp (Plasm/reference for rates, inverse for latency).
+Brackets show paired 95% bootstrap intervals for ratios of medians, resampling
+six seed pairs 20,000 times with seed 1030.
 
 | Metric | CPU | Vulkan |
 |---|---:|---:|
-| Serial PP512 | 3.06× [3.00, 3.07] | 1.69× [1.68, 1.69] |
-| Serial TG128 | 3.11× [2.86, 3.16] | 1.10× [1.07, 1.11] |
-| Loaded TTFT | 3.08× [2.95, 3.18] | 12.29× [12.08, 12.53] |
-| Greedy | 3.03× [2.90, 3.08] | 51.01× [50.35, 51.68] |
+| Serial PP512 | 0.408× [0.340, 0.410] | 0.589× [0.585, 0.590] |
+| Serial TG128 | 0.412× [0.322, 0.424] | 0.918× [0.904, 0.931] |
+| Loaded TTFT | 0.424× [0.325, 0.555] | 0.687× [0.609, 0.797] |
+| First step | 0.431× [0.331, 0.478] | 1.164× [1.005, 1.270] |
+| Greedy (4) | 0.435× [0.334, 0.474] | 1.270× [1.239, 1.293] |
 
-llama.cpp seeds 0–2 ran before Plasm and 3–5 after. Pairing by seed captures
-within-run spread, not independent process variation. Six pairs on one host
-cannot rule out run-order effects or predict other prompts or context lengths.
+Against the earlier Plasm Vulkan host scan, four-step speedup was **66.49×
+[65.16, 67.95]**. End-to-end TTFT for the short prompt fell from **174.96 ms**
+with host selection to **20.24 ms** with device selection, an improvement of
+**8.64× [7.68, 10.15]**. The short controls
+gave 66.91× [66.70, 67.97] and 66.69× [66.33, 67.80] against host before/after.
+llama.cpp ran seeds 0–2 before Plasm and 3–5 after. These are not independent
+process replicates; the greedy prompt repeats. CPU llama.cpp greedy throughput
+drifted −10.7% between halves. Do not attribute CPU changes to GPU selection.
 
 ## Stock llama-bench (separate workload)
 
-Stock medians over six repetitions, tokens/s. PP batches the 512 tokens
-(batch 2048, microbatch 512); neither column measures greedy generation.
-Do not compare batched PP directly with the serial adapter above.
-
-| Device | Batched PP512 | TG128 |
-|---|---:|---:|
-| CPU | 778.1 | 82.4 |
-| Vulkan | 15,368.2 | 390.8 |
+Six-run medians in tokens/s: CPU **762.1 PP512 / 80.2 TG128**, Vulkan
+**13,839.1 / 389.9**. PP batches tokens (batch 2048, microbatch 512), unlike
+serial PP above. Neither stock workload measures greedy generation.
 
 ## Placement and resource use
 
 Ryzen 7 9800X3D, 30.44 GiB RAM; RX 6900 XT (Navi 21), 15.98 GiB VRAM,
 Vulkan0 at `0000:03:00.0`. Linux 7.3.6-17-omarchy, GCC 16.2.1, Mesa RADV
-26.3.1-3, performance profile and governor. llama.cpp logged 0/29 layers
-offloaded on CPU and 29/29 on Vulkan.
+26.3.1-3, performance profile and governor. llama.cpp offloaded 0/29 layers
+on CPU and 29/29 on Vulkan.
 
-Load measures initialization in a fresh process with the ambient OS page cache.
-Slashes separate llama.cpp before/after processes. Memory figures are peak
-MiB; busy and core clock are active medians. Active memory clock was 1,000 MHz.
+Matched runs: fresh-process load with ambient page cache, peak memory in MiB,
+active median busy and core clock (memory 1,000 MHz). Slashes mean before/after.
 
 | Device | Engine | Load ms | RSS | DRM VRAM | DRM GTT | Busy | Core MHz |
 |---|---|---:|---:|---:|---:|---:|---:|
-| CPU | Plasm | 202.0 | 750 | — | — | — | — |
-| CPU | llama.cpp | 108.6 / 110.1 | 807 / 806 | — | — | — | — |
-| Vulkan | Plasm | 319.6 | 661 | 717 | 2.0 | 99% | 2648 |
-| Vulkan | llama.cpp | 234.9 / 248.8 | 704 / 704 | 721 / 721 | 2.6 / 2.6 | 96% / 96% | 2636 / 2635 |
+| CPU | Plasm | 198.5 | 750 | — | — | — | — |
+| CPU | llama.cpp | 111.1 / 111.5 | 806 / 806 | — | — | — | — |
+| Vulkan | Plasm | 335.1 | 661 | 717 | 2.0 | 98% | 2646 |
+| Vulkan | llama.cpp | 246.0 / 240.8 | 704 / 704 | 721 / 721 | 2.6 / 2.6 | 96% / 96% | 2638 / 2635 |
 
-Polling every 100 ms can miss short peaks. RSS also includes the `getrusage`
-high-water mark. DRM figures are resident bytes from the process's `fdinfo`,
-counting each DRM client once, not board totals. Active samples required GPU
-busy more than five percentage points above the pre-run idle mean.
+Polling every 100 ms can miss peaks. RSS includes the `getrusage` high-water
+mark; DRM residency counts each process `fdinfo` client once, not board totals.
+Active means GPU busy more than five percentage points above pre-run idle.
 
-A 256 MiB copy measured 45.4 GB/s on CPU and 428.5 GB/s on Vulkan (read
-plus write). A 2048³ FP32 matrix multiply reached 1.36 and 15.46 TFLOP/s
-respectively (ggml, nine synchronized runs after three warmups). Reading the
-633.5 MB tensor payload once per token plus the average distinct FP32 KV
-traffic in TG128 gives about 649 MB/token. At the measured copy rates that's
-70 and 661 steps/s, **not** hard ceilings: read-only access, cache reuse and
-quantized kernels differ from these controls.
+The earlier 256 MiB Vulkan copy measured 428.5 GB/s (read plus write).
+Dividing by ~649 MB/token (633.5 MB of tensors once plus average distinct
+FP32 KV traffic in TG128) gives **~661 tokens/s** as a bandwidth proxy, not
+a ceiling or prediction. Read-only traffic, cache reuse and kernel costs differ.
 
 ## Reproduce the workloads
 
-From the repository root, complete the [model and parity setup](RDNA2_IMPLEMENTATION.md)
-first. Keep `LLAMA` and `MODEL` in the same Bash shell. The opt-in `bench`
-adapter and parity test link libllama; standalone `rdna2/build/rdna2` does not.
-These commands print timings; telemetry, bootstrap analysis and the fixed-logit
-and F32 replay probes are separate. Check `llama-bench --list-devices` first:
-`Vulkan0` must be the discrete card, not the integrated GPU.
+Complete the [model and parity setup](RDNA2_IMPLEMENTATION.md) first. Keep
+`LLAMA` and `MODEL` in the same Bash shell. Only the opt-in adapter and parity
+test link libllama, not standalone `rdna2/build/rdna2`. These commands cover
+matched and stock timings, not the longer probe, telemetry or analysis.
+Check `llama-bench --list-devices`: `Vulkan0` must be the discrete card.
 
 ```bash
 cmake -S "$LLAMA" -B "$LLAMA/build" \
@@ -129,4 +135,16 @@ for backend in cpu vulkan; do
     -p 512 -n 128 -r 6 -ctk f32 -ctv f32 -fa off --repack 0 \
     -o json -v "${placement[@]}"
 done
+```
+
+For the short controls, `HOST_BENCH` points to the `bench` binary preserved
+from Plasm revision `e4610e12d8ba76778623583d4d34e9e1b657ca00` before the
+change. Both binaries use PP8, TG4, six repetitions and seed offset 0.
+Run host–device–host; the runs are too short to interpret anything other
+than greedy throughput and TTFT.
+
+```bash
+taskset -c 0-7 "$HOST_BENCH" "$MODEL" plasm vulkan 8 4 6 0
+taskset -c 0-7 rdna2/build/bench "$MODEL" plasm vulkan 8 4 6 0
+taskset -c 0-7 "$HOST_BENCH" "$MODEL" plasm vulkan 8 4 6 0
 ```
