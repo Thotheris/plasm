@@ -340,6 +340,7 @@ class Vulkan final : public Backend {
         case Op::Norm:
         case Op::Rope:
         case Op::Attention:
+        case Op::Argmax:
             break;
         default:
             throw std::invalid_argument("Unknown Vulkan operation");
@@ -352,6 +353,11 @@ class Vulkan final : public Backend {
         vkCmdBindPipeline(r.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, r.pipelines[static_cast<U>(op)]);
         vkCmdPushConstants(r.cmd, r.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof args, &args);
         vkCmdDispatch(r.cmd, x, y, 1);
+        if (op == Op::Argmax) {
+            // One workgroup selects the final winner from the first pass's IDs.
+            barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+            vkCmdDispatch(r.cmd, 1, 1, 1);
+        }
     }
 
     std::span<float> finish() override {

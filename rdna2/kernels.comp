@@ -16,6 +16,7 @@ layout(push_constant) uniform Args {
 shared float partial[128];
 shared float query[128];
 shared float scores[2048];
+shared uvec2 winners[128];
 
 // All offsets here are bytes. Each 34-byte block starts on a halfword.
 float blockScale(uint base) {
@@ -135,6 +136,48 @@ void attention(uint head) {
     }
 }
 
+// Order finite FP32 by signed magnitude around a common zero, without
+// floating-point comparisons that may flush subnormals. Invalid beats all.
+uvec2 candidate(uint id) {
+    if (id == a.n) return uvec2(0xffffffffu, a.n);
+    uint bits = floatBitsToUint(arena[a.x + id]);
+    uint magnitude = bits & 0x7fffffffu;
+    if (magnitude >= 0x7f800000u) return uvec2(0xffffffffu, a.n);
+    uint key = bits < 0x80000000u ? 0x80000000u + magnitude : 0x80000000u - magnitude;
+    return uvec2(key, id);
+}
+
+uvec2 better(uvec2 x, uvec2 y) {
+    return y.x > x.x || (y.x == x.x && y.y < x.y) ? y : x;
+}
+
+// ROCm/plasm k_argmax_s1/s2: grid-stride winners, then one group over IDs.
+void argmax(uint group, uint i) {
+    uint lane = gl_LocalInvocationIndex;
+    bool first = gl_NumWorkGroups.x > 1u;
+    // Key zero ranks below every finite value. Empty groups can safely
+    // nominate token zero again in the second pass.
+    uvec2 best = uvec2(0u);
+    if (first) {
+        for (; i < a.n; i += gl_NumWorkGroups.x * gl_WorkGroupSize.x)
+            best = better(best, candidate(i));
+    } else {
+        for (uint j = lane; j < a.m; j += gl_WorkGroupSize.x)
+            best = better(best, candidate(uint(arena[a.dst + 1u + j])));
+    }
+
+    winners[lane] = best;
+    barrier();
+    for (uint stride = 64u; stride > 0u; stride >>= 1) {
+        if (lane < stride) {
+            best = better(best, winners[lane + stride]);
+            winners[lane] = best;
+        }
+        barrier();
+    }
+    if (lane == 0u) arena[a.dst + (first ? 1u + group : 0u)] = float(best.y);
+}
+
 void main() {
     uint group = gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.y;
     uint i = group * 128u + gl_LocalInvocationIndex;
@@ -144,6 +187,7 @@ void main() {
     case Norm: rmsNorm(group); break;
     case Rope: rope(group); break;
     case Attention: attention(group); break;
+    case Argmax: argmax(group, i); break;
     case Add: if (i < a.n) arena[a.dst + i] = arena[a.x + i] + arena[a.y + i]; break;
     case Swiglu:
         if (i < a.n) {

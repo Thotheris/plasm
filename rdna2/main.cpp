@@ -97,13 +97,13 @@ int main(int argc, char **argv) try {
         return 0;
 
     Session session(model, context, factory);
-    std::span<const float> logits;
-    for (U token : input)
-        logits = session.step(token);
+    for (U token : std::span(input).first(input.size() - 1))
+        session.step(token);
+    U token = input.back();
     if (ids)
         std::cerr << "generated:";
     for (U remaining = count; remaining; --remaining) {
-        const U token = greedy(logits);
+        token = session.step_greedy(token);
         if (ids)
             std::cerr << ' ' << token;
         if (is_stop(token))
@@ -111,8 +111,6 @@ int main(int argc, char **argv) try {
         std::cout << tokenizer.piece(token) << std::flush;
         if (!std::cout)
             throw std::runtime_error("failed to write generated text");
-        if (remaining > 1)
-            logits = session.step(token);
     }
     if (ids)
         std::cerr << '\n';

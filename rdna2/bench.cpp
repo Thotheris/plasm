@@ -40,7 +40,7 @@ struct Case {
     U pp, tg, reps, offset;
 };
 
-void measure(Case c, double load_ms, auto &session, auto encode, auto step) {
+void measure(Case c, double load_ms, auto &session, auto encode, auto step, auto step_greedy) {
     // Both step APIs return synchronized, host-readable logits for the current position.
     auto forward = [&](std::span<const U> ids) {
         std::span<const float> scores;
@@ -56,21 +56,23 @@ void measure(Case c, double load_ms, auto &session, auto encode, auto step) {
         return std::pair{1000.0 * ids.size() / ms, greedy(scores)};
     };
     struct First {
-        double ttft_ms, select_ms;
+        double ttft_ms, first_step_ms;
         U id;
     };
     auto first = [&] {
         session.reset();
         auto start = Clock::now();
         auto ids = encode();
-        auto scores = forward(ids);
-        auto select_start = Clock::now();
-        U id = greedy(scores);
+        if (ids.size() != expected.size())
+            throw std::runtime_error("unexpected prompt length");
+        forward(std::span(ids).first(expected.size() - 1));
+        auto step_start = Clock::now();
+        U id = step_greedy(ids.back(), expected.size() - 1);
         auto end = Clock::now();
         if (!std::ranges::equal(ids, expected) || id != 12095)
             throw std::runtime_error("unexpected prompt tokens or first prediction (expected Paris)");
         using Milliseconds = std::chrono::duration<double, std::milli>;
-        return First{Milliseconds(end - start).count(), Milliseconds(end - select_start).count(), id};
+        return First{Milliseconds(end - start).count(), Milliseconds(end - step_start).count(), id};
     };
     serial(expected);
     first();
@@ -89,18 +91,18 @@ void measure(Case c, double load_ms, auto &session, auto encode, auto step) {
         auto [pp_ts, pp_id] = serial(std::span(ids).first(c.pp));
         auto [tg_ts, tg_id] = serial(std::span(ids).last(c.tg));
         std::array<U, 5> generated;
-        auto [ttft_ms, first_select_ms, first_id] = first();
+        auto [ttft_ms, first_step_ms, first_id] = first();
         generated[0] = first_id;
         auto start = Clock::now();
         for (U j = 1; j < generated.size(); ++j) {
             if (is_stop(generated[j - 1]))
                 throw std::runtime_error("greedy generation stopped before the fifth token");
-            generated[j] = greedy(step(generated[j - 1], expected.size() + j - 1));
+            generated[j] = step_greedy(generated[j - 1], expected.size() + j - 1);
         }
         double greedy_ts = 1000.0 * (generated.size() - 1) / elapsed_ms(start);
         std::cout << (i ? "," : "") << "{\"index\":" << index << ",\"pp_ts\":" << pp_ts
                   << ",\"tg_ts\":" << tg_ts << ",\"ttft_ms\":" << ttft_ms << ",\"first_id\":" << first_id
-                  << ",\"first_select_ms\":" << first_select_ms << ",\"greedy_ts\":" << greedy_ts
+                  << ",\"first_step_ms\":" << first_step_ms << ",\"greedy_ts\":" << greedy_ts
                   << ",\"generated\":[" << first_id;
         for (U id : std::span(generated).subspan(1))
             std::cout << ',' << id;
@@ -132,7 +134,7 @@ int main(int argc, char **argv) try {
         Session session(model, capacity, gpu ? make_vulkan : make_cpu);
         measure(
             c, elapsed_ms(start), session, [&] { return tokenizer.encode(prompt); },
-            [&](U id, U) { return session.step(id); });
+            [&](U id, U) { return session.step(id); }, [&](U id, U) { return session.step_greedy(id); });
     } else {
         reference::Runtime runtime;
         reference::Oracle oracle(argv[1], gpu ? reference::amd_vulkan() : nullptr, capacity, false);
@@ -146,7 +148,9 @@ int main(int argc, char **argv) try {
             std::copy_n(tokens.begin(), n, ids.begin());
             return ids;
         };
-        measure(c, elapsed_ms(start), oracle, encode, [&](U id, U pos) { return oracle.step(id, pos); });
+        measure(
+            c, elapsed_ms(start), oracle, encode, [&](U id, U pos) { return oracle.step(id, pos); },
+            [&](U id, U pos) { return greedy(oracle.step(id, pos)); });
     }
 } catch (const std::exception &e) {
     std::cerr << "bench: " << e.what() << '\n';

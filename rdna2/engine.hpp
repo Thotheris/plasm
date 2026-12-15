@@ -16,6 +16,7 @@ using U = std::uint32_t;
 inline constexpr U dim = 1024, hidden = 3072, heads = 16, kv_heads = 8, width = 128, layers = 28,
                    vocab = 151936, max_context = 2048, eos = 151645, eot = 151643;
 inline constexpr float epsilon = 1e-6f, theta = 1000000.f;
+inline constexpr U argmax_groups = 128;
 
 struct Layer {
     U attn_norm, q, k, v, q_norm, k_norm, o, ffn_norm, gate, up, down;
@@ -88,6 +89,8 @@ class Backend {
     virtual void run(Op, Args) = 0;
     // Coherent arena, valid until the next begin().
     virtual std::span<float> finish() = 0;
+    // Requires 1 + argmax_groups scratch floats disjoint from the logits and KV cache.
+    U finish_greedy(U logits, U scratch);
 };
 
 std::unique_ptr<Backend> make_cpu(const Model &, U arena_size);
@@ -101,10 +104,14 @@ class Session {
     Session(const Model &, U context, Factory);
     // Consumes one token. The returned logits remain valid until the next step.
     std::span<const float> step(U token);
+    // Consumes one token and returns the greedy prediction instead of logits.
+    U step_greedy(U token);
     void reset();
     U position() const;
 
   private:
+    void record_step(U token);
+
     const Model &model;
     U capacity, pos = 0;
     std::unique_ptr<Backend> backend;

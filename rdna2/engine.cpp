@@ -13,10 +13,19 @@ constexpr U residual = 0, work = residual + dim, logits = work + dim;
 constexpr U query = logits, attention = query + query_size;
 constexpr U gate = logits, up = gate + hidden;
 constexpr U cache = logits + vocab;
+static_assert(residual + 1 + argmax_groups <= work);
 static_assert(attention + query_size <= cache && up + hidden <= cache);
 static_assert(cache + 2ULL * layers * max_context * kv_size <= UINT32_MAX);
 
 } // namespace
+
+U Backend::finish_greedy(U logits, U scratch) {
+    run(Op::Argmax, {.dst = scratch, .x = logits, .n = vocab, .m = argmax_groups});
+    const float id = finish()[scratch];
+    if (id == float(vocab))
+        throw std::runtime_error("non-finite logit");
+    return U(id);
+}
 
 Session::Session(const Model &model, U context, Factory factory) : model(model), capacity(context) {
     if (context == 0 || context > max_context)
@@ -28,7 +37,7 @@ Session::Session(const Model &model, U context, Factory factory) : model(model),
         throw std::runtime_error("backend creation failed");
 }
 
-std::span<const float> Session::step(U token) {
+void Session::record_step(U token) {
     if (token >= vocab)
         throw std::out_of_range("token outside vocabulary");
     if (pos >= capacity)
@@ -75,9 +84,20 @@ std::span<const float> Session::step(U token) {
     }
     normalize(model.output_norm);
     gemv(logits, work, model.embedding, dim, vocab);
+}
+
+std::span<const float> Session::step(U token) {
+    record_step(token);
     auto arena = backend->finish();
     ++pos;
     return arena.subspan(logits, vocab);
+}
+
+U Session::step_greedy(U token) {
+    record_step(token);
+    const U prediction = backend->finish_greedy(logits, residual);
+    ++pos;
+    return prediction;
 }
 
 void Session::reset() {

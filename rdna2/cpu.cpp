@@ -154,6 +154,9 @@ class Cpu final : public Backend {
             for (U i = 0; i < n; ++i)
                 dst[i] = (x[i] / (1.f + std::exp(-x[i]))) * arena[a.y + i];
             return;
+        case Op::Argmax:
+            *dst = float(greedy({x, n}));
+            return;
         }
         throw std::invalid_argument("Unknown CPU operation");
     }

@@ -12,6 +12,7 @@
 #include <string>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace rdna2;
@@ -48,7 +49,7 @@ float error(std::span<const float> actual, std::span<const float> expected) {
 
 void fixture(const Model &model, Op op, Args args, std::span<const float> inputs,
              std::span<const float> expected) {
-    constexpr const char *names[] = {"embed", "gemv", "norm", "rope", "attention", "add", "swiglu"};
+    constexpr const char *names[] = {"embed", "gemv", "norm", "rope", "attention", "add", "swiglu", "argmax"};
     static_assert(std::size(names) == op_count);
     const auto size = std::max(inputs.size(), args.dst + expected.size());
     for (Factory factory : {make_cpu, make_vulkan}) {
@@ -248,6 +249,17 @@ void malformed(const std::string &path, Model &model) {
     model.merges[1] = std::move(saved);
 }
 
+void rejects_nonfinite(auto action) {
+    try {
+        action();
+    } catch (const std::runtime_error &error) {
+        if (std::strcmp(error.what(), "non-finite logit") != 0)
+            throw;
+        return;
+    }
+    throw std::runtime_error("accepted nonfinite logit");
+}
+
 void sampling() {
     require(is_stop(151645) && is_stop(151643) && !is_stop(151644) && !is_stop(0), "stop ids");
     std::vector<float> logits(vocab, -3);
@@ -260,7 +272,56 @@ void sampling() {
     constexpr float inf = std::numeric_limits<float>::infinity();
     for (float bad : {inf, -inf, std::numeric_limits<float>::quiet_NaN()}) {
         logits.back() = bad;
-        rejects("nonfinite logits", [&] { greedy(logits); });
+        rejects_nonfinite([&] { greedy(logits); });
+    }
+}
+
+void argmax() {
+    constexpr U scratch = 8, x = scratch + 1 + argmax_groups, stride = 128 * argmax_groups;
+    constexpr float low = std::numeric_limits<float>::lowest(), high = std::numeric_limits<float>::max();
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    Model model{};
+    model.weights.resize(32);
+    std::vector<float> logits(vocab);
+    for (Factory factory : {make_cpu, make_vulkan}) {
+        auto backend = factory(model, x + vocab);
+        auto select = [&] {
+            backend->begin();
+            std::copy(logits.begin(), logits.end(), backend->finish().subspan(x, vocab).begin());
+            backend->begin();
+            return backend->finish_greedy(x, scratch);
+        };
+        std::fill(logits.begin(), logits.end(), low);
+        require(select() == 0, "argmax all lowest");
+        logits.back() = std::nextafter(low, 0.f);
+        require(select() == vocab - 1, "argmax near lowest");
+        logits[1] = std::nextafter(high, 0.f);
+        logits.back() = high;
+        require(select() == vocab - 1, "argmax near highest");
+
+        // Group zero and lane zero each see the larger tied ID first in reduction order.
+        std::fill(logits.begin(), logits.end(), -1.f);
+        logits[stride] = logits[stride - 1] = 1.f;
+        require(select() == stride - 1, "argmax cross-group tie");
+        logits[stride - 1] = -1.f;
+        logits[127] = 1.f;
+        require(select() == 127, "argmax cross-stride tie");
+        logits[127] = -0.f;
+        logits[stride] = 0.f;
+        require(select() == 127, "argmax signed zero");
+        logits.back() = std::numeric_limits<float>::denorm_min();
+        require(select() == vocab - 1, "argmax positive subnormal over signed zeros");
+        logits.back() = -1.f;
+
+        logits[42] = 2.f;
+        for (U id : {0u, stride + stride / 2, vocab - 1}) {
+            for (float bad : {inf, -inf, std::numeric_limits<float>::quiet_NaN()}) {
+                logits[id] = bad;
+                rejects_nonfinite(select);
+                logits[id] = -1.f;
+                require(select() == 42, "argmax reuse after rejection");
+            }
+        }
     }
 }
 
@@ -288,6 +349,8 @@ void sessions(const Model &model) {
     for (Session *s : {&cpu, &gpu}) {
         rejects("invalid token", [&] { s->step(vocab); });
         position();
+        rejects("invalid greedy token", [&] { s->step_greedy(vocab); });
+        position();
     }
     for (size_t i = 1; i < prompt.size(); ++i)
         next = step(prompt[i]);
@@ -295,12 +358,15 @@ void sessions(const Model &model) {
     for (Session *s : {&cpu, &gpu}) {
         rejects("context overflow", [&] { s->step(0); });
         position();
+        rejects("greedy context overflow", [&] { s->step_greedy(0); });
+        position();
     }
     cpu.reset();
     gpu.reset();
     pos = 0;
     position();
     Session fresh(model, capacity, make_cpu);
+    U expected[2];
     for (U id : {next, prompt.front()}) {
         auto a = cpu.step(id), b = gpu.step(id), ref = fresh.step(id);
         ++pos;
@@ -308,13 +374,27 @@ void sessions(const Model &model) {
         require(error(a, ref) <= 0.005f && error(b, ref) <= 0.005f && error(a, b) <= 0.005f &&
                     greedy(a) == greedy(ref) && greedy(b) == greedy(ref),
                 "reset differs from fresh session");
+        expected[pos - 1] = greedy(ref);
     }
+    cpu.reset();
+    gpu.reset();
+    pos = 0;
+    position();
+    auto check_greedy = [&](U id, U winner) {
+        require(cpu.step_greedy(id) == winner && gpu.step_greedy(id) == winner, "greedy step mismatch");
+        ++pos;
+        position();
+    };
+    check_greedy(next, expected[0]);
+    require(step(prompt.front()) == expected[1], "full step after greedy");
+    check_greedy(expected[1], greedy(fresh.step(expected[1])));
 }
 } // namespace
 
 int main(int argc, char **argv) try {
     require(argc == 2, "usage: check MODEL");
     sampling();
+    argmax();
     packed_ops(64, 256);
     packed_ops(2048, 1024);
     head_ops();
