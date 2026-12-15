@@ -90,7 +90,7 @@ plasm/
 
 ## Build & Verify
 
-**Opt-in Linux RDNA2 (gfx1030):** [Run Qwen3-0.6B on CPU or Vulkan, check parity and see the Qwen4 roadmap](docs/RDNA2_IMPLEMENTATION.md).
+**Opt-in Linux RDNA2 (gfx1030):** [Run Qwen3-0.6B Q8_0, check parity and see the Qwen4 roadmap](docs/RDNA2_IMPLEMENTATION.md). See [CPU and RX 6900 XT Vulkan results against llama.cpp and reproduction commands](docs/RDNA2_BENCHMARKS.md).
 
 ### Everything (no GPU needed)
 ```bash

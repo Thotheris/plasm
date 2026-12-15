@@ -1,6 +1,6 @@
 # RDNA2: from Qwen3 correctness to Qwen4 hybrid inference
 
-The opt-in [Linux engine](../rdna2/) targets **Qwen3-0.6B Q8_0**, one sequence at a time. It owns GGUF loading, tokenization, the decoder, cache and greedy sampling. CPU and Vulkan execute the same graph. Only the parity test uses libllama. The flagship goal is **Qwen4-35B-A3B GSQ-RCO Q3_K_XXS**, not a larger build of the current executable.
+The opt-in [Linux engine](../rdna2/) targets **Qwen3-0.6B Q8_0**, one sequence at a time. It owns GGUF loading, tokenization, the decoder, cache and greedy sampling. CPU and Vulkan execute the same graph. Only the parity test and optional benchmark link to libllama. The standalone runner (`rdna2/build/rdna2`) does not. The flagship goal is **Qwen4-35B-A3B GSQ-RCO Q3_K_XXS**, not a larger build of the current executable.
 
 ## Run Qwen3 on CPU and Vulkan
 
@@ -31,7 +31,7 @@ Compare prompt and generated IDs on stderr; stdout contains only generated text.
 
 ## Check against an independent decoder
 
-Use Git and CMake to build shared libraries from the pinned llama.cpp revision. Start with an empty reference directory. Default parity checks both engine backends against libllama on CPU. The build includes Vulkan for an optional extra reference. The parity target expects headers in that checkout and libraries in its `build/bin`. Allow several GiB of temporary space for the expanded model. Neither the checkout nor model files belong in a commit.
+Use Git and CMake to build shared libraries from the pinned llama.cpp revision. Start with an empty reference directory. Default parity checks both engine backends against libllama on CPU. The build includes Vulkan for an optional extra reference. The parity test and benchmark use headers in that checkout and libraries in its `build/bin`. Neither needs the llama.cpp CLI tools. Allow several GiB of temporary space for the expanded model. Neither the checkout nor model files belong in a commit.
 
 ```bash
 LLAMA="$PWD/build/llama.cpp"
@@ -75,27 +75,13 @@ At every checkpoint compare all 151,936 logits, require finite values and assert
 
 Expand the same file with `llama_model_quantize` and `LLAMA_FTYPE_ALL_F32`; do not substitute the original training weights. Use single-token steps, FP32 KV and no flash attention. Direct libllama Q8_0 also quantizes activations, hence the separate bound. A pass there cannot excuse failure against F32. On divergence record the first position, top-two gap and worst logit, then compare layer outputs and cache entries at that prefix. Fix the first mismatch rather than relaxing thresholds.
 
-## Roadmap — not current engine features
-
 ### Phase 3 — establish cost before optimizing
 
-Build reference tools in a separate directory. Match the PCI identity above and set `DEV` to the reported Vulkan name before running the benchmarks. Verify offload in the logs.
+The optional `rdna2/build/bench` compares the existing Qwen3 engine with the pinned llama.cpp build on CPU and RX 6900 XT Vulkan. See the [benchmark results and reproduction commands](RDNA2_BENCHMARKS.md). This is a baseline, not an engine optimization.
 
-```bash
-cmake -S "$LLAMA" -B "$LLAMA/build-vk" -DCMAKE_BUILD_TYPE=Release \
-  -DGGML_VULKAN=ON -DGGML_CPU_REPACK=OFF -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_COMMON=ON
-cmake --build "$LLAMA/build-vk" --target llama-bench llama-cli -j8
-"$LLAMA/build-vk/bin/llama-bench" --list-devices
-```
+## Roadmap — not current engine features
 
-```bash
-bench="$LLAMA/build-vk/bin/llama-bench"
-args=(-m "$MODEL" -t 8 -p 512 -n 128 -r 5 -ctk f32 -ctv f32 -fa 0 -o json)
-"$bench" "${args[@]}" -ngl 0 > cpu.json
-"$bench" "${args[@]}" -dev "${DEV:?select the discrete GPU}" -ngl 99 > vulkan.json
-```
-
-Add equivalent in-process measurements for both engine backends. Warm up first. Match token streams, cache precision, effective context, threads and batching or disclose differences. Separate prompt processing and generation rates, report spread across repetitions, and time a fixed request to first token with the model loaded. Record revisions, hashes, driver, peak RAM/VRAM/GTT and cold load separately. Do not compare CLI startup time to steady-state decode. Profile synchronization, bandwidth and compute before trying batched prefill, fused kernels or different cache precision. Retain changes only after rerunning both correctness gates and showing a repeatable gain.
+Profile synchronization, bandwidth and compute before trying batched prefill, fused kernels or different cache precision. Retain changes only after rerunning both correctness gates and showing a repeatable gain.
 
 ### Phase 4 — generalize on Qwen3-8B
 
@@ -105,10 +91,10 @@ Pin [Qwen3-8B Q4_K_M](https://huggingface.co/Qwen/Qwen3-8B-GGUF) and inventory a
 
 Use the [GSQ-RCO allocation and memory analysis](RDNA2_FEASIBILITY.md#gsq-rco-which-model-to-target). Pin and hash **both** the Q3_K_XXS main shard (14.46 GB) and one per-layer embedding (PLE) n-gram shard. Start with Q8_0 (21.76 GB); keep BF16 (40.96 GB) as a separate quality reference. Never compare two different PLE files as an engine parity test. The publisher's 12.07 GiB GPU weight estimate excludes host embeddings and leaves only about 0.57 GiB under the feasibility snapshot, before runtime state. Do not assume full offload or count GTT as extra VRAM.
 
-First prove placement in a Qwen4-capable **reference** build with `--ple`. Set `TRUNK` and `PLE` to the respective paths. Use one text session without speculation or vision:
+First prove placement in a separate Qwen4-capable **reference** build of `llama-cli` with `--ple`. Set `CLI` to that executable, `TRUNK` and `PLE` to the respective paths and `DEV` to the Vulkan device name from `"$CLI" --list-devices` matching the discrete GPU's PCI address. Use one text session without speculation or vision:
 
 ```bash
-"$LLAMA/build-vk/bin/llama-cli" -m "${TRUNK:?main shard}" --ple "${PLE:?n-gram shard}" \
+"${CLI:?Qwen4 reference executable}" -m "${TRUNK:?main shard}" --ple "${PLE:?n-gram shard}" \
   --device "$DEV" -ngl 99 --n-cpu-moe 6 -c 2048 -ub 128 -n 128 -p 'Say hello.'
 ```
 
