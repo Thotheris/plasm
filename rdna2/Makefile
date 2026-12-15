@@ -7,7 +7,7 @@ shader = $(GLSLC) --target-env=vulkan1.2 -O
 engine := build/engine.o build/model.o build/tokenizer.o build/cpu.o build/vulkan.o
 
 .DELETE_ON_ERROR:
-.PHONY: all check parity clean
+.PHONY: all check parity bench clean
 all: build/rdna2
 
 build:
@@ -39,14 +39,18 @@ check: build/check build/kernels.spv
 	build/check "$(MODEL)"
 
 llama_bin = $(LLAMA)/build/bin
-# Recompile the reference client when switching LLAMA trees, even with older headers.
-.PHONY: force-parity
-build/parity.o: tests/parity.cpp force-parity | build
-	@test -n "$(LLAMA)" || { echo 'parity requires LLAMA=/absolute/path/to/llama.cpp' >&2; exit 2; }
-	$(compile) -I"$(LLAMA)/include" -I"$(LLAMA)/ggml/include" -c $< -o $@
+# Recompile reference clients when switching LLAMA trees, even with older headers.
+.PHONY: force-reference
+build/parity.o: tests/parity.cpp
+build/bench.o: bench.cpp
+build/parity.o build/bench.o: tests/reference.hpp force-reference | build
+	@test -n "$(LLAMA)" || { echo '$@ requires LLAMA=/absolute/path/to/llama.cpp' >&2; exit 2; }
+	$(compile) -I"$(LLAMA)/include" -I"$(LLAMA)/ggml/include" -c $(filter %.cpp,$^) -o $@
 
-build/parity: build/parity.o $(engine)
+build/parity build/bench: build/%: build/%.o $(engine)
 	$(link) -L"$(llama_bin)" -Wl,-rpath,"$(llama_bin)" -lllama -lggml -lggml-base -lggml-cpu
+
+bench: build/bench
 
 parity: build/parity
 	@test -n "$(MODEL)" || { echo 'parity requires MODEL=/path/to/model.gguf' >&2; exit 2; }
@@ -55,4 +59,4 @@ parity: build/parity
 clean:
 	rm -rf build
 
--include $(engine:.o=.d) build/main.d build/check.d build/parity.d
+-include $(engine:.o=.d) build/main.d build/check.d build/parity.d build/bench.d
