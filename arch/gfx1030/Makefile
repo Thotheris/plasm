@@ -1,6 +1,6 @@
 # Offline by default. Authorize and run each hardware stage separately.
 ifneq ($(word 2,$(filter hw-%,$(MAKECMDGOALS))),)
-$(error Run hw-fence, hw-smoke, hw-vram, hw-ops and hw-parity in separate invocations)
+$(error Run hw-fence, hw-smoke, hw-vram, hw-ops, hw-parity and hw-replay in separate invocations)
 endif
 LLVM ?= /opt/rocm/llvm/bin
 NASM ?= nasm
@@ -9,7 +9,7 @@ objdump := $(if $(filter /%,$(LLVM)),,$(CURDIR)/)$(LLVM)/llvm-objdump
 .DELETE_ON_ERROR:
 .PHONY: verify toolchain check-llvm check-host abi check-abi clean
 
-verify: check-abi verify-blobs check-queue check-fence check-smoke check-vram check-ops check-parity
+verify: check-abi verify-blobs check-queue check-fence check-smoke check-vram check-ops check-parity check-runner
 
 toolchain: check-host check-llvm
 
@@ -88,14 +88,18 @@ build/test_%.o: tests/queue/%.asm check-host
 build/test_uapi.o: runtime/kfd_consts.inc
 build/test_smoke.o: runtime/kfd.inc verify-blobs
 
-# Inspect the freestanding runtime without executing it.
+# Inspect each freestanding ELF before any offline client can execute it.
+define inspect_static
+LC_ALL=C readelf -W -l -d -s $@ > $(basename $@).readelf
+awk '$$1 == "INTERP" || $$2 == "(NEEDED)" || ($$7 == "UND" && $$1 != "0:") { bad = 1 } \
+     $$1 == "GNU_STACK" { stack++; if ($$7 != "RW") bad = 1 } \
+     END { exit (bad || stack != 1) }' $(basename $@).readelf
+endef
+
 build/runtime.elf: $(runtime_objects)
 	ld -static -nostdlib -z noexecstack -e kfd_init --fatal-warnings $^ -o $@
 	chmod a-x $@
-	LC_ALL=C readelf -W -l -d -s $@ > build/runtime.readelf
-	awk '$$1 == "INTERP" || $$2 == "(NEEDED)" || ($$7 == "UND" && $$1 != "0:") { bad = 1 } \
-	     $$1 == "GNU_STACK" && $$7 == "RW" { stack = 1 } \
-	     END { exit (bad || !stack) }' build/runtime.readelf
+	$(inspect_static)
 
 .PHONY: check-queue check-uapi FORCE
 uapi_objects := build/uapi.o build/lifecycle.o build/n4_lifecycle.o
@@ -168,6 +172,15 @@ native_model := $(native_core) build/model.o build/tokenizer.o
 native_live := build/native.o $(native_model) build/gfx1030.o $(dense_objects) \
                build/residency.o build/discover.o build/kfd.o build/sys.o
 native_cpp := $(native_model) build/gfx1030.o build/check.o build/sessions.o build/native.o build/dense_fixture.o
+native_cpp += build/q3_trace.o build/q3_frontend.o
+
+include engines/qwen3/Makefile
+
+build/qwen3_graph.hpp build/qwen3_graph.inc &: ../../rdna2/gen_graph.py ../../rdna2/qwen3_graph.def ../../rdna2/ops.inc | build
+	python3 -I $< --out build
+
+build/engine.o: build/qwen3_graph.hpp
+build/q3_trace.o build/q3_frontend.o: build/q3_%.o: tests/%.cpp
 
 $(native_model) build/gfx1030.o: build/%.o: ../../rdna2/%.cpp
 build/check.o build/sessions.o: ../../rdna2/tests/check.cpp
@@ -178,7 +191,10 @@ build/layout.hpp: abi ;
 $(native_cpp): Makefile | abi check-host
 	"$(CXX)" $(native_flags) $(session_flags) -MMD -MP -c $(filter %.cpp,$^) -o $@
 
+# The blob-only submake can run while the compiler is writing these files.
+ifneq ($(MAKECMDGOALS),all-blobs)
 -include $(native_cpp:.o=.d)
+endif
 
 build/native-check: build/check.o $(native_live)
 build/native-sessions: build/sessions.o $(native_live)
@@ -189,9 +205,10 @@ build/native-check build/native-sessions:
 # older oracle trees. Name each library directly to avoid a system fallback.
 oracle_bin = $(LLAMA_CPU)/bin
 build/native-parity: $(native_live)
-build/cpu-parity: $(native_model)
+build/cpu-parity build/qwen3_reference: $(native_model)
 build/cpu-parity: parity_flags := -DPLASM_CPU_FIXTURES
-build/native-parity build/cpu-parity: ../../rdna2/tests/parity.cpp ../../rdna2/tests/reference.hpp FORCE
+build/qwen3_reference: parity_flags := -DPLASM_CPU_FIXTURES -DPLASM_N7_REFERENCE
+build/native-parity build/cpu-parity build/qwen3_reference: ../../rdna2/tests/parity.cpp ../../rdna2/tests/reference.hpp FORCE
 	@test -n "$(filter /%,$(LLAMA))" && test -n "$(filter /%,$(LLAMA_CPU))" || \
 		{ echo '$@ requires absolute LLAMA and LLAMA_CPU paths' >&2; exit 2; }
 	"$(CXX)" $(native_flags) $(parity_flags) -I"$(LLAMA)/include" -I"$(LLAMA)/ggml/include" \
@@ -201,6 +218,32 @@ build/native-parity build/cpu-parity: ../../rdna2/tests/parity.cpp ../../rdna2/t
 
 build/dense_fixture: build/dense_fixture.o $(native_core) $(dense_objects) build/test_sys.o
 	"$(CXX)" -fopenmp $^ -o $@
+
+build/q3_trace: build/q3_trace.o build/q3_graph.o $(native_core)
+	"$(CXX)" -no-pie -fopenmp $^ -o $@
+
+build/q3_residency_test: tests/residency_test.c build/q3_residency.o
+	"$(CC)" $(queue_cflags) -no-pie $^ -o $@
+
+build/q3_frontend: build/q3_frontend.o build/model.o build/tokenizer.o $(q3_frontend_objects)
+	"$(CXX)" -no-pie -fopenmp $^ -lpcre2-8 -o $@
+
+.PHONY: check-runner check-runner-model qwen3_reference hw-replay
+check-runner: build/qwen3_kfd build/qwen3_replay build/q3_cli_fixture build/q3_trace build/q3_residency_test
+	./build/q3_trace
+	./build/q3_residency_test
+	python3 -I tests/test_runner.py
+	python3 -I tests/queue/test_replay.py
+
+check-runner-model: build/qwen3_kfd build/q3_frontend build/q3_cli_fixture
+	@test -n "$(MODEL)" || { echo '$@ requires MODEL=/path/to/model.gguf' >&2; exit 2; }
+	python3 -I tests/test_runner.py "$(MODEL)"
+	./build/q3_frontend "$(MODEL)"
+
+qwen3_reference: build/qwen3_reference
+
+hw-replay: verify
+	python3 -I tests/queue/replay.py "$(MODEL)" "$(REFERENCE)"
 
 check-queue: build/runtime.elf $(queue_tests)
 	./build/uapi

@@ -8,6 +8,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#ifdef PLASM_N7_REFERENCE
+#include <bit>
+#include <limits>
+#if !defined(PLASM_NATIVE_GFX1030) || !defined(PLASM_CPU_FIXTURES)
+#error PLASM_N7_REFERENCE requires the CPU-only native parity build
+#endif
+#endif
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -167,7 +174,57 @@ void compare(U pos, const Prediction &ref, const Prediction &actual, double limi
     std::cout << "  " << ref.name << '/' << actual.name << " max_abs=" << peak << " rmse=" << rms << '\n';
 }
 
-#ifdef PLASM_NATIVE_GFX1030
+#ifdef PLASM_N7_REFERENCE
+// Binary layout shared with arch/gfx1030/tests/queue/reference.py. The next
+// step overwrites all three score spans; retain them until log.finish() has
+// accepted diagnostics from oracle destruction and backend shutdown.
+struct ReplayReference {
+    std::array<U, 26> ids{};
+    std::array<U, 8> tokens{}, lengths{};
+    std::string pieces;
+    std::vector<float> logits;
+    size_t steps = 0, checkpoints = 0;
+
+    ReplayReference() { logits.reserve(tokens.size() * 3 * vocab); }
+
+    void record(U token, const Tokenizer &tok, const llama_vocab *dict, Scores cpu, Scores f32, Scores q8) {
+        auto piece = tok.piece(token);
+        std::array<char, 4096> buf;
+        int len = llama_token_to_piece(dict, token, buf.data(), buf.size(), 0, true);
+        if (is_stop(token) || len <= 0 || size_t(len) > buf.size() || piece != std::string_view(buf.data(), len))
+            throw std::runtime_error("unexpected replay piece for token " + std::to_string(token));
+        tokens.at(checkpoints) = token;
+        lengths.at(checkpoints++) = U(len);
+        pieces += piece;
+        for (auto scores : {cpu, f32, q8})
+            logits.insert(logits.end(), scores.begin(), scores.end());
+    }
+
+    void save(const char *path) const {
+        static_assert(std::endian::native == std::endian::little);
+        static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+        if (steps != ids.size() || checkpoints != tokens.size() || logits.size() != tokens.size() * 3 * vocab)
+            throw std::runtime_error("incomplete replay reference");
+        if (!std::equal(ids.begin() + 5, ids.begin() + 7, tokens.begin()) ||
+            !std::equal(ids.begin() + 22, ids.end(), tokens.begin() + 3))
+            throw std::runtime_error("replay inputs differ from greedy CLI feedback");
+        FILE *file = std::fopen(path, "wbx");
+        if (!file)
+            throw std::runtime_error("cannot create replay reference");
+        auto write = [file](const auto &data) {
+            return std::fwrite(data.data(), sizeof(data[0]), data.size(), file) == data.size();
+        };
+        bool ok = write(std::string_view("Q3N7REF1")) && write(ids) && write(tokens) && write(lengths) &&
+                  write(pieces) && write(logits) && !std::ferror(file);
+        if (std::fclose(file) != 0 || !ok) {
+            unlink(path);
+            throw std::runtime_error("cannot write replay reference");
+        }
+    }
+};
+
+void run(const char *path, Factory factory, const char *device_name, OracleLog &log, ReplayReference &replay) {
+#elif defined(PLASM_NATIVE_GFX1030)
 void run(const char *path, Factory factory, const char *device_name, OracleLog &log) {
 #else
 void run(const char *path, Factory factory, const char *device_name, bool offload) {
@@ -191,6 +248,10 @@ void run(const char *path, Factory factory, const char *device_name, bool offloa
     auto dialogue = check_text(tok, dict, chat, true);
     if (raw.empty() || forced.size() != 2 || dialogue.empty())
         throw std::runtime_error("unexpected parity prompt token counts");
+#ifdef PLASM_N7_REFERENCE
+    if (raw.size() != 5 || dialogue.size() != 15)
+        throw std::runtime_error("unexpected replay prompt token counts");
+#endif
 
     Expansion temp;
     temp.expand(path);
@@ -208,6 +269,9 @@ void run(const char *path, Factory factory, const char *device_name, bool offloa
         accelerator.emplace(model, context, factory);
     auto step = [&](U id) {
         U pos = cpu.position();
+#ifdef PLASM_N7_REFERENCE
+        replay.ids.at(replay.steps++) = id;
+#endif
 #ifdef PLASM_NATIVE_GFX1030
         log.check();
 #endif
@@ -246,6 +310,9 @@ void run(const char *path, Factory factory, const char *device_name, bool offloa
         check_oracle("Q8", quant, 2.0, 0.25);
         if (gpu)
             check_oracle("Q8-Vulkan", offloaded, 2.0, 0.25);
+#ifdef PLASM_N7_REFERENCE
+        replay.record(next, tok, dict, a, exact, quant);
+#endif
         return next;
     };
     auto prefill = [&](std::span<const U> ids) {
@@ -277,7 +344,16 @@ void run(const char *path, Factory factory, const char *device_name, bool offloa
 } // namespace
 
 int main(int argc, char **argv) try {
-#if defined(PLASM_NATIVE_GFX1030) && defined(PLASM_CPU_FIXTURES)
+#ifdef PLASM_N7_REFERENCE
+    if (argc != 3)
+        throw std::invalid_argument("usage: qwen3_reference MODEL OUTPUT");
+    OracleLog log;
+    ReplayReference replay;
+    run(argv[1], nullptr, nullptr, log, replay);
+    log.finish();
+    replay.save(argv[2]);
+    std::cout << "CPU replay reference passed\n";
+#elif defined(PLASM_NATIVE_GFX1030) && defined(PLASM_CPU_FIXTURES)
     if (argc != 2)
         throw std::invalid_argument("usage: cpu-parity MODEL");
     OracleLog log;

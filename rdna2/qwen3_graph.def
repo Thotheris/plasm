@@ -1,0 +1,65 @@
+# Qwen3-0.6B. Profile pins are checked against engine.hpp.
+[profile]
+dim           1024
+hidden        3072
+heads         16
+kv_heads      8
+width         128
+layers        28
+vocab         151936
+max_context   2048
+argmax_groups 128
+
+# Offsets in floats. Attention and FFN temporaries die before the tied
+# projection. After projection, argmax may overwrite the residual.
+[layout]
+query_size = heads * width
+kv_size    = kv_heads * width
+residual   = 0
+work       = residual + dim
+logits     = work + dim
+query      = logits
+attention  = query + query_size
+gate       = logits
+up         = gate + hidden
+scratch    = residual
+cache      = logits + vocab
+# At cache, each layer has consecutive K and V arrays of capacity * kv_size.
+kv_arrays  = layers * 2
+kv_per_pos = kv_arrays * kv_size
+
+# Byte offsets in the native tensor table, in model layout order.
+[weights]
+model embedding output_norm
+block attn_norm q k v q_norm k_norm o ffn_norm gate up down
+
+# Op        dst        x          y      w                  n          m           pos    aux
+[begin]
+Embed       residual   0          0      model.embedding    dim        0           token  0
+
+# Repeated for each block: keys/values are layer bases; key/value are current rows.
+[layer]
+Norm        work       residual   0      block.attn_norm    dim        1           0      0
+Gemv        query      work       0      block.q            dim        query_size  0      0
+Gemv        key        work       0      block.k            dim        kv_size     0      0
+Gemv        value      work       0      block.v            dim        kv_size     0      0
+Norm        query      query      0      block.q_norm       width      heads       0      0
+Rope        query      query      0      0                  width      heads       pos    0
+Norm        key        key        0      block.k_norm       width      kv_heads    0      0
+Rope        key        key        0      0                  width      kv_heads    pos    0
+Attention   attention  query      keys   values             width      heads       pos    kv_heads
+Gemv        work       attention  0      block.o            query_size dim         0      0
+Add         residual   residual   work   0                  dim        0           0      0
+Norm        work       residual   0      block.ffn_norm     dim        1           0      0
+Gemv        gate       work       0      block.gate         dim        hidden      0      0
+Gemv        up         work       0      block.up           dim        hidden      0      0
+Swiglu      gate       gate       up     0                  hidden     0           0      0
+Gemv        work       gate       0      block.down         hidden     dim         0      0
+Add         residual   residual   work   0                  dim        0           0      0
+
+[end]
+Norm        work       residual   0      model.output_norm  dim        1           0      0
+Gemv        logits     work       0      model.embedding    dim        vocab       0      0
+
+[greedy]
+Argmax      scratch    logits     0      0                  vocab      argmax_groups 0    0

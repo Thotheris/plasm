@@ -1,8 +1,8 @@
 # Native gfx1030 implementation plan
 
-**N3 through N6 passed on a local RX 6900 XT (gfx1030).** The [fence-only diagnostic](#fence-only-runbook) and [GTT shader smoke](#gtt-smoke-runbook) each passed 100/100 fresh starts. All 25,600 shader output words matched, guards remained intact, and all queues closed cleanly without a logged GPU fault or reset. [CPU-visible VRAM](#vram-runbook) passed 20/20 and [all five operator groups](#operator-runbook) passed. [N6 sessions and logits](#native-parity-results) passed separately. This establishes parity on the tested cases, not performance or a standalone runner.
+**N3 through N7 passed on a local RX 6900 XT (gfx1030).** The [fence-only diagnostic](#fence-only-runbook) and [GTT shader smoke](#gtt-smoke-runbook) each passed 100/100 fresh starts. All 25,600 shader output words matched, guards remained intact, and all queues closed cleanly without a logged GPU fault or reset. [CPU-visible VRAM](#vram-runbook) passed 20/20 and [all five operator groups](#operator-runbook) passed. [N6 sessions and logits](#native-parity-results) and [N7 standalone replay and CLI cases](#standalone-results) passed under supervision. These results establish parity on the tested cases, not performance or unsupervised operation.
 
-Baseline: fork `rdna2/qwen3` at `baa832e`, upstream Plasm `e91e171`. The goal is a static, zero-libc Linux x86-64 NASM runner for Qwen3-0.6B Q8_0, then Qwen3-8B and hybrid Qwen4. Assemble handwritten gfx1030 Wave32 `.s` with LLVM MC at build time. Drive a compute queue through `/dev/kfd` and kernel `amdgpu`. This is not UEFI. No Vulkan, ROCr, HIP or llama.cpp in production; retain the [C++ CPU/Vulkan runbook](RDNA2_IMPLEMENTATION.md) and engines for differential testing.
+Baseline: fork `rdna2/qwen3` at `baa832e`, upstream Plasm `e91e171`. The static, zero-libc Linux x86-64 NASM runner supports Qwen3-0.6B Q8_0. Qwen3-8B and hybrid Qwen4 are future targets. LLVM MC assembles handwritten gfx1030 Wave32 `.s` at build time. The runner drives a compute queue through `/dev/kfd` and kernel `amdgpu`. This is not UEFI. No Vulkan, ROCr, HIP or llama.cpp in production; retain the [C++ CPU/Vulkan runbook](RDNA2_IMPLEMENTATION.md) and engines for differential testing.
 
 Follow the runtime over [ARCHITECTURE.md](ARCHITECTURE.md) and the [smoke banner](../arch/gfx1201/tests/smoke/kfd_smoke.asm#L20): [queue creation](../arch/gfx1201/runtime/kfd.asm#L653-L706) selects `KFD_QUEUE_TYPE_COMPUTE`, direct PM4, **not AQL**. gfx1151 provides precedents for topology, packaging and supervision, not compatible ISA, descriptor defaults, packet fields or cache policy. Re-derive these for gfx1030. Bad submissions can hang or reset the GPU; no hardware work before N3 authorization.
 
@@ -10,7 +10,7 @@ Follow the runtime over [ARCHITECTURE.md](ARCHITECTURE.md) and the [smoke banner
 
 On Linux x86-64 install GNU Make, Python 3, NASM ≥3, GCC (`gcc` and `g++` with C++20), GNU binutils (`as`, `ld`, `objdump`, `readelf`) and Linux userspace headers (`linux-api-headers` with KFD 1.23 and DRM headers). Use an AMDGPU-enabled LLVM toolchain with `llvm-mc`, `llvm-objdump`, `llvm-readobj` and `ld.lld`. Set `LLVM` to their **bin directory** (example: LLVM/LLD 23.1.5 in `/usr/bin`). Set `NASM=/path/to/nasm` if needed.
 
-From the repository root, select an individual check or run the last command for all model-free checks through N6. `verify-blobs` does not need NASM. The N4 test client requires SSE4.1. For N5 and N6 install OpenMP and PCRE2 development files; no Vulkan SDK is required.
+From the repository root, select an individual check or run the last command for all model-free checks through N7. `verify-blobs` does not need NASM. The N4 test client requires SSE4.1. Install OpenMP and PCRE2 development files for the reference checks. The NASM runner needs PCRE2 only at build time: Python `ctypes` loads host `libpcre2-8.so.0` with Unicode 17.0.0 to generate the splitter table, checking the Unicode version and property digest. No Vulkan SDK is required.
 
 ```sh
 make -C arch/gfx1030 check-abi LLVM=/usr/bin
@@ -19,6 +19,7 @@ make -C arch/gfx1030 check-smoke LLVM=/usr/bin
 make -C arch/gfx1030 check-vram LLVM=/usr/bin
 make -C arch/gfx1030 check-ops LLVM=/usr/bin
 make -C arch/gfx1030 check-parity LLVM=/usr/bin
+make -C arch/gfx1030 check-runner LLVM=/usr/bin
 make verify-gfx1030 LLVM=/usr/bin
 ```
 
@@ -305,17 +306,110 @@ Require `native parity passed` and supervised `passed 1/1`. Check tokenizer and 
 
 Inspect `oracle.log` for the two reviewed libllama warnings about classifying token 128247 (`</s>`), one per oracle (expanded F32 and original Q8). Any other warning fails the comparison.
 
-**Both cases:** preserve the private `arch/gfx1030/build/gfx1030-parity/` run directory with input hashes, manifests, `001/stdout.jsonl`, `001/batches.bin`, report, oracle log for logits and final status. Require unchanged inputs, independent reconstruction of every batch before publication, correct guards and tickets, clean closure and journal. Stop on any mismatch, error, timeout, fault, reset or log gap. Do not retry or advance.
+**Both cases:** preserve the private repository `build/gfx1030-parity/` run directory with input hashes, manifests, `001/stdout.jsonl`, `001/batches.bin`, report, oracle log for logits and final status. Require unchanged inputs, independent reconstruction of every batch before publication, correct guards and tickets, clean closure and journal. Stop on any mismatch, error, timeout, fault, reset or log gap. Do not retry or advance.
 
 ## N7 — Ship a standalone NASM Qwen3 runner
 
-After N6 integrate the [Linux link recipe](../arch/gfx1201/engines/qwen4/Makefile) in `arch/gfx1030/engines/qwen3/Makefile`: assemble `main.asm` (`_start`, argv, syscall I/O and cleanup), `gguf.asm`, `tokenizer.asm`, `session.asm`, dispatch and runtime as ELF64; `incbin` only verified images. Link `build/qwen3_kfd` with `ld -static -nostdlib -z noexecstack`. Fail offline verification on INTERP, NEEDED, undefined imports or executable stack. No C++ objects or runtime PCRE2.
+### Standalone results
 
-- Map the file read-only; mirror [model checks](../rdna2/model.cpp) before opening KFD. Check 64-bit counts, alignment and span arithmetic, unique metadata/tensors, exact dimensions, Q8_0 strides, FP32 norms, tied head, vocabulary, merges and controls. Reject truncated, overflowing, duplicate or wrong-profile fixtures.
-- Implement the [qwen2 splitter](../rdna2/tokenizer.cpp) as a UTF-8 scanner with pinned build-generated Unicode property tables, then byte mapping, ranked BPE and inverse byte decoding. Compare IDs and bytes for multilingual text, contractions, digits, whitespace, emoji and literal controls: raw adds no BOS; only chat recognizes specials and wraps the closed thinking block.
-- Extract [record_step](../rdna2/engine.cpp) and scratch layout into `rdna2/qwen3_graph.def`; generate C++ and NASM includes, not a second handwritten schedule. Bind tensors, token, position and capacity at runtime. Compare complete op/Args traces including cache boundaries. Submit serial prefill then greedy steps; advance only after completion, read one result word, reject the nonfinite sentinel.
+Three separately supervised cases passed on the RX 6900 XT (gfx1030). Fences, guards and teardown were clean. No faults or resets appeared across 61 journal checkpoints.
 
-**Exit:** match [CLI](../rdna2/main.cpp) `-h/--help`, `-m`, `-p`, `-n` (32), `-c` (2048), `--chat`, `--ids`; native only, reject backend switching. `-n 0` needs no device. Compare stdout bytes and stderr IDs including both stop IDs (neither printed as text). Reject missing/empty inputs, invalid numbers, context outside 1–2048 and `prompt_tokens + max(n−1,0) > context`; accept equality. Link `tests/replay.asm` against the same session objects for forced-ID [eight-checkpoint parity](RDNA2_IMPLEMENTATION.md#phase-2--full-model-gates), full logits, reset and invalid-ID state tests (`hw-replay`).
+| Case | Batches | GPU launches | Ring wraps |
+| --- | ---: | ---: | ---: |
+| Forced replay | 26 | 12,454 | 6 |
+| Raw CLI | 7 | 3,359 | 1 |
+| Chat CLI | 19 | 9,111 | 4 |
+| Total | 52 | 24,924 | 11 |
+
+All eight replay checkpoints had 151,936 finite logits and identical greedy IDs across engines. Peak errors and RMSE matched the [N6 table](#native-parity-results) for CPU, expanded F32 and original Q8 versus native. CLI stdout and `--ids` stderr matched the CPU byte-for-byte: raw generated ` Paris. The` (leading space), chat generated `Hello! How can I`. Direct mode was not qualified. N8 performance has not been measured.
+
+### Standalone build and CLI
+
+From the repository root on Linux x86-64, use the [offline toolchain](#offline-checks). The [engine build](../arch/gfx1030/engines/qwen3/Makefile) produces `arch/gfx1030/build/qwen3_kfd`. The production CLI and supervised replay client are static ELF64 executables with embedded Wave32 images, no libc, C++ objects, Python, runtime PCRE2 or llama.cpp. The CLI needs no external executable at runtime. Both clients support one Qwen3-0.6B Q8_0 sequence at a time on gfx1030 only.
+
+```bash
+make -C arch/gfx1030/engines/qwen3 LLVM=/usr/bin
+arch/gfx1030/build/qwen3_kfd --help
+make -C arch/gfx1030 check-runner LLVM=/usr/bin
+```
+
+`check-runner` is model-free. It checks both ELF files for an interpreter, dynamic dependencies, undefined imports and executable stack, exercises help and argument errors, compares NASM calls and arguments with C++ session traces, and checks residency parsing and the replay supervisor with offline fixtures. The [graph and scratch layout](../rdna2/qwen3_graph.def) generate both C++ and NASM includes.
+
+**Optional, still offline:** [download the pinned GGUF](RDNA2_IMPLEMENTATION.md#run-qwen3-on-cpu-and-vulkan) if needed. Use an absolute path because Make changes directory.
+
+```bash
+set -e
+MODEL="$PWD/models/Qwen3-0.6B-Q8_0.gguf"
+printf '%s  %s\n' 9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031 "$MODEL" | sha256sum -c -
+make -C arch/gfx1030 check-runner-model LLVM=/usr/bin MODEL="$MODEL"
+arch/gfx1030/build/qwen3_kfd -m "$MODEL" -p 'The capital of France is' --ids -n 0
+arch/gfx1030/build/qwen3_kfd -m "$MODEL" -p 'Say hello.' --chat --ids -n 0
+```
+
+The model check compares the NASM frontend with the C++ loader and tokenizer and exercises malformed files and CLI behavior. Positive-count offline generation uses a separate fixture executable, **not** a fallback in the production CLI. Before opening KFD, the runner maps the GGUF read-only, checks the fixed profile (310 tensors, tied head, Q8_0 weights, FP32 norms, 151,936 vocabulary entries and 151,387 merges), tokenizes and checks the context budget.
+
+- `-h` or `--help` needs no model or device. Otherwise supply `-m MODEL` and a nonempty UTF-8 `-p PROMPT`. Raw mode adds no BOS. `--chat` wraps one non-thinking turn. The tokenizer uses the qwen2 splitter and ranked byte BPE.
+- `-n COUNT` is the maximum new tokens (default **32**); `-c CONTEXT` sets capacity (1–2048, default 2048). Use unsigned decimal integers. Require `prompt_tokens + max(COUNT − 1, 0) ≤ CONTEXT`: the last prediction needs no feedback slot. `-n 0` stops after tokenization and validation.
+- Generated bytes go to stdout. `--ids` writes `prompt:` and, when decoding, `generated:` IDs to stderr. Either stop ID (151645 or 151643) ends generation; include its ID but never its text. `--backend` is rejected.
+
+**A positive count, including the default, runs directly on KFD.** Normal execution discovers the device and does not wait for supervisor grants. Direct live use requires separate explicit clearance, a nonessential host and tested independent recovery; it can hang or reset the GPU. Do not use direct execution for qualification. N6 results cover the C++ harness, not this runner.
+
+### Standalone qualification
+
+**Prepare the reference offline.** Follow [native parity inputs](#native-parity-runbook) through the clean CPU comparison, retaining `MODEL`, `LLAMA` and `LLAMA_CPU`. Run both runner checks above. Use a fresh private output directory and the same pinned CPU-only libraries, not the Vulkan build.
+
+```bash
+set -e
+umask 077
+REFDIR=$(mktemp -d "$PWD/build/qwen3-reference.XXXXXXXX")
+REFERENCE="$REFDIR/reference.bin"
+make -C arch/gfx1030 build/qwen3_reference LLVM=/usr/bin LLAMA="$LLAMA" LLAMA_CPU="$LLAMA_CPU"
+PLASM_ORACLE_LOG="$REFDIR/oracle.log" OMP_NUM_THREADS=8 \
+  arch/gfx1030/build/qwen3_reference "$MODEL" "$REFERENCE"
+```
+
+Require the N6 oracle policy, including the two reviewed token-128247 warnings only. Review the generator, library provenance, log and reference contents: 26 input IDs, eight predictions and decoded pieces, and eight complete sets of CPU, expanded-F32 and original-Q8 logits. No live oracle library is needed. At **review time only**, record the first field for each corresponding file:
+
+```bash
+sha256sum "$REFERENCE" arch/gfx1030/build/qwen3_replay arch/gfx1030/build/qwen3_kfd
+```
+
+**Before each individual case**, require N3–N6 on the intended GPU and repeat the [host interlocks](#fence-only-runbook). Require exclusive access, continuous kernel journal coverage and an independently tested live SSH recovery session. Only the operator can attest to recovery. Independently review the reference and exact client hashes, model, images, disassembly, graph, packets and supervisor. Obtain separate clearance for the case, verified lowercase PCI `BDF` and both digests. Set `REFERENCE_SHA256` and `REPLAY_SHA256` or `CLI_SHA256` from the approved literal values, **never by hashing at launch**. Changes require fresh review. Run only the authorized block; never loop, chain, bypass the supervisor or set its internal `PLASM_N7_SUPERVISED` flag yourself.
+
+**1. Forced replay** (`qwen3_replay`):
+
+```bash
+PLASM_REPLAY_CASE=replay PLASM_REPLAY_APPROVAL=qwen3-0.6b PLASM_RECOVERY=ssh \
+PLASM_REPLAY_BDF="${BDF:?}" PLASM_REPLAY_SHA256="${REPLAY_SHA256:?}" \
+PLASM_REPLAY_REFERENCE_SHA256="${REFERENCE_SHA256:?}" \
+make -C arch/gfx1030 hw-replay LLVM=/usr/bin MODEL="${MODEL:?}" REFERENCE="${REFERENCE:?}"
+```
+
+Require 26 full steps at capacity 128: seven raw, reset, then 19 chat. Reject invalid IDs without advancing. Compare all 151,936 finite logits at zero-based positions 4–6 and 14–18 respectively. Require exact greedy IDs and the [N6 peak/RMSE limits](#native-parity-runbook) unchanged. Inspect the worst errors and reference gap before seeking raw CLI clearance.
+
+**2. Raw CLI** (`qwen3_kfd`, only after replay passes):
+
+```bash
+PLASM_REPLAY_CASE=raw PLASM_REPLAY_APPROVAL=qwen3-0.6b PLASM_RECOVERY=ssh \
+PLASM_REPLAY_BDF="${BDF:?}" PLASM_REPLAY_SHA256="${CLI_SHA256:?}" \
+PLASM_REPLAY_REFERENCE_SHA256="${REFERENCE_SHA256:?}" \
+make -C arch/gfx1030 hw-replay LLVM=/usr/bin MODEL="${MODEL:?}" REFERENCE="${REFERENCE:?}"
+```
+
+Require `-p 'The capital of France is' --ids -n 3 -c 7`: five prompt IDs, four full steps and three greedy steps. Compare exact stderr IDs and stdout bytes with the reference before seeking chat clearance.
+
+**3. Chat CLI** (`qwen3_kfd`, only after raw passes):
+
+```bash
+PLASM_REPLAY_CASE=chat PLASM_REPLAY_APPROVAL=qwen3-0.6b PLASM_RECOVERY=ssh \
+PLASM_REPLAY_BDF="${BDF:?}" PLASM_REPLAY_SHA256="${CLI_SHA256:?}" \
+PLASM_REPLAY_REFERENCE_SHA256="${REFERENCE_SHA256:?}" \
+make -C arch/gfx1030 hw-replay LLVM=/usr/bin MODEL="${MODEL:?}" REFERENCE="${REFERENCE:?}"
+```
+
+Require `-p 'Say hello.' --chat --ids -n 5 -c 19`: 15 prompt IDs, 14 full steps and five greedy steps, again with exact IDs and bytes.
+
+**Every case:** the supervisor must reconstruct and persist each batch before granting publication. Require matching token, position, mode, graph, bindings, resident VRAM, PM4, completion ticket and guards, then clean closure, EOF and journal. Retain each private repository `build/gfx1030-replay/` run directory, including manifests, `001/stdout.jsonl`, `001/batches.bin`, outputs, report and status, plus the reviewed reference and oracle log. Stop on any mismatch, error, timeout, fault, reset or log gap. Do not retry or advance. All three cases are required; none measures performance or establishes support for other models.
 
 ## N8 — Measure before tuning
 

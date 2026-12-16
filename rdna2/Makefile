@@ -24,6 +24,11 @@ build/kernels.spv: kernels.comp ops.inc | build
 
 build/vulkan.o: build/kernels.inc
 
+build/qwen3_graph.hpp build/qwen3_graph.inc &: gen_graph.py qwen3_graph.def ops.inc | build
+	python3 -I $< --out build
+
+build/engine.o: build/qwen3_graph.hpp
+
 build/rdna2: build/main.o $(engine)
 	$(link)
 
