@@ -35,6 +35,10 @@ all: verify
 
 verify: verify-gfx950 verify-gfx1201 verify-gfx1250 verify-gfx1151 verify-serving verify-baremetal
 
+.PHONY: verify-gfx1030
+verify-gfx1030:
+	$(MAKE) -C arch/gfx1030 verify LLVM="$(LLVM)"
+
 verify-gfx950:
 	$(MAKE) -C $(G950)/tests/smoke all verify OBJDUMP=$(OBJDUMP)
 	$(MAKE) -C $(G950)/engines/dense all verify OBJDUMP=$(OBJDUMP)

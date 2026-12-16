@@ -1,0 +1,31 @@
+{
+  "args": ["dst", "x", "y", "w", "n", "m", "pos", "aux"],
+  "smoke": {"symbol": "k_index", "source": "tests/smoke/index.s", "local": 64, "grid": "smoke", "lds": 0, "kernarg": 64},
+  "ops": [
+    {"id": 0, "name": "Embed", "kernels": [
+      {"symbol": "k_embed", "source": "kernels/qwen3/embed.s", "local": 32, "grid": "blocks", "lds": 0, "kernarg": 64}
+    ]},
+    {"id": 1, "name": "Gemv", "kernels": [
+      {"symbol": "k_gemv", "source": "kernels/qwen3/gemv.s", "local": 32, "grid": "rows", "lds": 0, "kernarg": 64}
+    ]},
+    {"id": 2, "name": "Norm", "kernels": [
+      {"symbol": "k_norm", "source": "kernels/qwen3/norm.s", "local": 32, "grid": "rows", "lds": 0, "kernarg": 64}
+    ]},
+    {"id": 3, "name": "Rope", "kernels": [
+      {"symbol": "k_rope", "source": "kernels/qwen3/rope.s", "local": 32, "grid": "rows", "lds": 0, "kernarg": 64}
+    ]},
+    {"id": 4, "name": "Attention", "kernels": [
+      {"symbol": "k_attention", "source": "kernels/qwen3/attention.s", "local": 32, "grid": "rows", "lds": 0, "kernarg": 64}
+    ]},
+    {"id": 5, "name": "Add", "kernels": [
+      {"symbol": "k_add", "source": "kernels/qwen3/add.s", "local": 32, "grid": "tiles", "lds": 0, "kernarg": 64}
+    ]},
+    {"id": 6, "name": "Swiglu", "kernels": [
+      {"symbol": "k_swiglu", "source": "kernels/qwen3/swiglu.s", "local": 32, "grid": "tiles", "lds": 0, "kernarg": 64}
+    ]},
+    {"id": 7, "name": "Argmax", "kernels": [
+      {"symbol": "k_argmax_s1", "source": "kernels/qwen3/argmax_s1.s", "local": 32, "grid": "argmax_groups", "lds": 0, "kernarg": 64},
+      {"symbol": "k_argmax_s2", "source": "kernels/qwen3/argmax_s2.s", "local": 32, "grid": "one", "lds": 0, "kernarg": 64}
+    ]}
+  ]
+}

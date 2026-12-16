@@ -1,5 +1,7 @@
 # RDNA2: from Qwen3 correctness to Qwen4 hybrid inference
 
+A local RX 6900 XT passed 100/100 fresh starts each for fence-only submission and [GTT shader dispatch](RDNA2_NATIVE.md#gtt-smoke-runbook), 20/20 for [CPU-visible VRAM](RDNA2_NATIVE.md#vram-runbook) and [all five native operator groups](RDNA2_NATIVE.md#operator-runbook). [Native sessions and logits](RDNA2_NATIVE.md#native-parity-results) passed separately, with exact greedy IDs at all eight logits checkpoints. The C++ harness drives native KFD/PM4 and nine handwritten Wave32 shaders. For gfx1030 use the [native parity runbook](RDNA2_NATIVE.md#native-parity-runbook), with a separate CPU-only llama.cpp build. The commands below build the C++ CPU/Vulkan reference; they are not prerequisites for native comparison.
+
 The opt-in [Linux engine](../rdna2/) targets **Qwen3-0.6B Q8_0**, one sequence at a time. It owns GGUF loading, tokenization, the decoder, cache and greedy sampling. CPU and Vulkan execute the same graph. Only the parity test and optional benchmark link to libllama. The standalone runner (`rdna2/build/rdna2`) does not. The flagship goal is **Qwen4-35B-A3B GSQ-RCO Q3_K_XXS**, not a larger build of the current executable.
 
 ## Run Qwen3 on CPU and Vulkan
@@ -85,11 +87,11 @@ The optional `rdna2/build/bench` compares Qwen3 with the pinned llama.cpp build 
 
 ## Roadmap — not current engine features
 
-Profile synchronization, bandwidth and compute before trying batched prefill, fused kernels or different cache precision. Retain changes only after rerunning both correctness gates and showing a repeatable gain.
+First bring up native Qwen3-0.6B Q8_0 against the reference above, then generalize to 8B and hybrid Qwen4. Direct hardware control is a goal in itself; starting native work does not require a Vulkan bottleneck. For tuning, profile synchronization, bandwidth and compute before trying batched prefill, fused kernels or different cache precision. Retain optimizations only after rerunning both correctness gates and showing a repeatable gain.
 
 ### Phase 4 — generalize on Qwen3-8B
 
-Pin [Qwen3-8B Q4_K_M](https://huggingface.co/Qwen/Qwen3-8B-GGUF) and inventory actual tensor types. Replace fixed dimensions with validated model metadata, support an untied output head and dispatch by tensor type, not filename. Check each mixed K-block decoder against reference rows before GEMV. Plan for 576 MiB of FP32 KV at 2,048 tokens versus 448 MiB for 0.6B, plus weights, staging and scratch. Require CPU reference parity, then Vulkan parity and reset tests on both models. Freeze new model-specific fixtures and bounds before evaluating them.
+Pin [Qwen3-8B Q4_K_M](https://huggingface.co/Qwen/Qwen3-8B-GGUF) and inventory actual tensor types. Replace fixed dimensions with validated model metadata, support an untied output head and dispatch by tensor type, not filename. Check each mixed K-block decoder against reference rows before GEMV. Plan for 576 MiB of FP32 KV at 2,048 tokens versus 448 MiB for 0.6B, plus weights, staging and scratch. Establish CPU reference parity, then require native parity and reset tests on both models. Freeze new model-specific fixtures and bounds before evaluating them.
 
 ### Phase 5 — fit the Qwen4 flagship
 
@@ -109,10 +111,10 @@ Six means **routed expert banks in layers 0–5**, not six whole layers or six e
 1. **Loader and PLE.** Use checked 64-bit file offsets and bounded device buffers. Map BF16 token embeddings and the separate n-gram table on the host. Validate shard compatibility, row indices and strides. Compare history-derived lookup IDs, decoded rows and layer injections at sequence start, across chunk boundaries and after reset. Dispatch the Q5_K head and each dense tensor by its real format.
 2. **Stateful blocks.** Follow the model's layer schedule. Compare gated delta network (GDN) convolution history and recurrent state against CPU reference traces after every step. For QSA check position handling, cache contents, selected attention indices and causal outputs. Require serial and chunked ingestion to agree across boundaries. Reset every state, not just the KV cursor.
 3. **Routing.** Decode Q2_0, Q2_K, Q3_K and Q4_K banks independently. Match router scores, selected expert IDs, normalized weights and weighted outputs on fixed traces, including ties and shared paths where present. Compare each gate/up/down projection before testing the combined residual. Never silently drop a selected expert.
-4. **Hybrid execution.** Start with deterministic CPU execution, then move verified banks to Vulkan. For CPU-resident banks transfer activations and results, not expert weights per token. Synchronize before merging contributions. Compare CPU-only, GPU-resident subsets and multiple placement boundaries on identical prefixes. Require reference logits, routing, recurrent state, greedy IDs, reset and memory stability before overlapping transfers or tuning placement.
+4. **Hybrid execution.** Start with deterministic CPU execution, then move verified banks to native gfx1030 kernels. For CPU-resident banks transfer activations and results, not expert weights per token. Synchronize before merging contributions. Compare CPU-only, GPU-resident subsets and multiple placement boundaries on identical prefixes. Require reference logits, routing, recurrent state, greedy IDs, reset and memory stability before overlapping transfers or tuning placement.
 
 [Inkling-2-Mini IQ3_S](RDNA2_FEASIBILITY.md#gsq-rco-which-model-to-target) is an alternative if the flagship's storage or residency proves impractical, not an intermediate requirement. Its repeated middle layers share weights but need state per visit.
 
-### Optional native backend
+### Native hardware prerequisites
 
-Only consider a separate `arch/gfx1030` Linux KFD/PM4 backend if profiling isolates a dispatch bottleneck. Never run GFX12 binaries on RDNA2. Require gfx1030-specific code and descriptors, strict device matching and a recoverable test host. Follow the [native gates](RDNA2_FEASIBILITY.md#milestones-and-stop-conditions): serialized, bounded fence round trips across fresh starts, all 256 smoke words equal to `3*i + 0x1000`, then independent VRAM upload, compute and readback before operator parity. Capture kernel logs. Stop immediately on timeout, fault, reset or mismatch; never retry a hang. Neither KFD nor UEFI is required for the Vulkan engine.
+Use a nonessential host with tested independent recovery, exclusive GPU access and readable kernel logs. Never run GFX12 binaries on RDNA2. Follow the [fence-only runbook](RDNA2_NATIVE.md#fence-only-runbook) first. The [GTT smoke runbook](RDNA2_NATIVE.md#gtt-smoke-runbook) requires separate authorization for the reviewed executable and device. Only after both pass, seek separate approval for the [CPU-visible VRAM diagnostic](RDNA2_NATIVE.md#vram-runbook). Next qualify each [operator group](RDNA2_NATIVE.md#operator-runbook) before requesting native sessions and finally logits. Neither KFD nor UEFI is required for the Vulkan engine.

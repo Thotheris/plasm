@@ -1,12 +1,19 @@
 #include "engine.hpp"
 #include "reference.hpp"
+#if defined(PLASM_NATIVE_GFX1030) && !defined(PLASM_CPU_FIXTURES)
+#include "gfx1030.hpp"
+#include "tests/queue/native.h"
+#endif
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <span>
 #include <stdexcept>
@@ -19,6 +26,67 @@ namespace {
 using namespace rdna2;
 using Scores = std::span<const float>;
 constexpr U context = 128;
+
+#ifdef PLASM_NATIVE_GFX1030
+// llama_log_set routes both llama and ggml messages. Keep the callback installed
+// through context destruction and backend shutdown, including error paths.
+struct OracleLog {
+    std::unique_ptr<FILE, decltype([](FILE *stream) {
+        if (std::fclose(stream) != 0)
+            std::fputs("cannot close PLASM_ORACLE_LOG during parity failure\n", stderr);
+    })> file;
+    std::atomic<unsigned> warnings = 0;
+    std::atomic<bool> failed = false;
+
+    OracleLog() {
+        const char *path = std::getenv("PLASM_ORACLE_LOG");
+        if (!path || !*path)
+            throw std::runtime_error("missing PLASM_ORACLE_LOG");
+        file.reset(std::fopen(path, "wx"));
+        if (!file)
+            throw std::runtime_error("cannot create PLASM_ORACLE_LOG");
+        llama_log_set([](ggml_log_level level, const char *text, void *data) {
+            auto &log = *static_cast<OracleLog *>(data);
+            const char *prefix = "";
+            if (level == GGML_LOG_LEVEL_WARN) {
+                prefix = "[WARN] ";
+                // The pinned Q8 and expanded F32 vocabularies each emit this once.
+                constexpr std::string_view expected =
+                    "load: control-looking token: 128247 '</s>' was not control-type; "
+                    "this is probably a bug in the model. its type will be overridden\n";
+                if (++log.warnings > 2 || text != expected) {
+                    log.failed = true;
+                    std::fputs(text, stderr);
+                }
+            } else if (level == GGML_LOG_LEVEL_ERROR) {
+                prefix = "[ERROR] ";
+                log.failed = true;
+                std::fputs(text, stderr);
+            }
+            if (std::fprintf(log.file.get(), "%s%s", prefix, text) < 0)
+                log.failed = true;
+        }, this);
+    }
+
+    ~OracleLog() {
+        if (file)
+            llama_log_set(nullptr, nullptr);
+    }
+
+    void check() const {
+        if (std::fflush(file.get()) != 0 || std::ferror(file.get()) || failed || warnings.load() != 2)
+            throw std::runtime_error("unexpected oracle diagnostics or log failure; see PLASM_ORACLE_LOG");
+    }
+
+    void finish() {
+        check();
+        llama_log_set(nullptr, nullptr);
+        if (std::fclose(file.release()) != 0)
+            throw std::runtime_error("cannot close PLASM_ORACLE_LOG");
+        std::cout << "oracle warnings=" << warnings.load() << '\n';
+    }
+};
+#endif
 
 struct Expansion {
     char path[64] = "/tmp/rdna2-parity-XXXXXX.gguf";
@@ -75,8 +143,8 @@ void compare(U pos, const Prediction &ref, const Prediction &actual, double limi
     for (U i = 0; i < vocab; ++i) {
         double d = std::abs(double(ref.logits[i]) - actual.logits[i]);
         if (!std::isfinite(d))
-            throw std::runtime_error(std::string(ref.name) + "/" + actual.name + " nonfinite logit " +
-                                     std::to_string(i) + " at position " + std::to_string(pos));
+            throw std::runtime_error(std::string(ref.name) + "/" + actual.name + " position=" +
+                                     std::to_string(pos) + " nonfinite logit " + std::to_string(i));
         if (d > peak) {
             peak = d;
             worst = i;
@@ -99,7 +167,11 @@ void compare(U pos, const Prediction &ref, const Prediction &actual, double limi
     std::cout << "  " << ref.name << '/' << actual.name << " max_abs=" << peak << " rmse=" << rms << '\n';
 }
 
-void run(const char *path, bool offload) {
+#ifdef PLASM_NATIVE_GFX1030
+void run(const char *path, Factory factory, const char *device_name, OracleLog &log) {
+#else
+void run(const char *path, Factory factory, const char *device_name, bool offload) {
+#endif
     using reference::Oracle;
     reference::Runtime runtime;
     auto model = load_model(path);
@@ -117,37 +189,64 @@ void run(const char *path, bool offload) {
     auto raw = check_text(tok, dict, "The capital of France is", false);
     auto forced = check_text(tok, dict, " Paris.", false);
     auto dialogue = check_text(tok, dict, chat, true);
+    if (raw.empty() || forced.size() != 2 || dialogue.empty())
+        throw std::runtime_error("unexpected parity prompt token counts");
 
     Expansion temp;
     temp.expand(path);
     Oracle f32(temp.path);
     std::unique_ptr<Oracle> gpu;
+#ifdef PLASM_NATIVE_GFX1030
+    log.check();
+#else
     if (offload)
         gpu = std::make_unique<Oracle>(path, reference::amd_vulkan());
-    Session cpu(model, context, make_cpu), vk(model, context, make_vulkan);
+#endif
+    Session cpu(model, context, make_cpu);
+    std::optional<Session> accelerator;
+    if (factory)
+        accelerator.emplace(model, context, factory);
     auto step = [&](U id) {
         U pos = cpu.position();
-        return std::array{cpu.step(id), vk.step(id), f32.step(id, pos), q8.step(id, pos),
-                          gpu ? gpu->step(id, pos) : Scores{}};
+#ifdef PLASM_NATIVE_GFX1030
+        log.check();
+#endif
+        return std::array{cpu.step(id), accelerator ? accelerator->step(id) : Scores{},
+                          f32.step(id, pos), q8.step(id, pos), gpu ? gpu->step(id, pos) : Scores{}};
     };
     auto checkpoint = [&](U id) {
         U pos = cpu.position();
         auto [a, b, exact, quant, offloaded] = step(id);
-        std::cout << "position=" << pos << " input=" << id;
-        const Prediction host{"CPU", a, greedy(a)}, device{"Vulkan", b, greedy(b)};
-        std::cout << " greedy=" << host.token << '\n';
-        compare(pos, host, device, 0.005, 0.005);
+        auto predict = [pos](const char *name, Scores scores) {
+            try {
+                return Prediction{name, scores, greedy(scores)};
+            } catch (const std::runtime_error &) {
+                auto bad = std::find_if_not(scores.begin(), scores.end(),
+                                            [](float x) { return std::isfinite(x); });
+                throw std::runtime_error(std::string(name) + " position=" + std::to_string(pos) +
+                                         " nonfinite logit " + std::to_string(bad - scores.begin()));
+            }
+        };
+        const Prediction host = predict("CPU", a);
+        std::cout << "position=" << pos << " input=" << id << " greedy=" << host.token << '\n';
+        std::optional<Prediction> device;
+        if (accelerator) {
+            device = predict(device_name, b);
+            compare(pos, host, *device, 0.005, 0.005);
+        }
         auto check_oracle = [&](const char *name, Scores logits, double limit, double rms_limit) {
             U best = U(std::max_element(logits.begin(), logits.end()) - logits.begin());
             const Prediction ref{name, logits, best};
             compare(pos, ref, host, limit, rms_limit);
-            compare(pos, ref, device, limit, rms_limit);
+            if (device)
+                compare(pos, ref, *device, limit, rms_limit);
+            return best;
         };
-        check_oracle("F32", exact, 0.01, 0.01);
+        U next = check_oracle("F32", exact, 0.01, 0.01);
         check_oracle("Q8", quant, 2.0, 0.25);
         if (gpu)
             check_oracle("Q8-Vulkan", offloaded, 2.0, 0.25);
-        return host.token;
+        return next;
     };
     auto prefill = [&](std::span<const U> ids) {
         for (U id : ids.first(ids.size() - 1))
@@ -159,23 +258,47 @@ void run(const char *path, bool offload) {
     for (U id : forced)
         checkpoint(id);
     cpu.reset();
-    vk.reset();
+    if (accelerator)
+        accelerator->reset();
     f32.reset();
     q8.reset();
     if (gpu)
         gpu->reset();
     std::cout << "chat + greedy decode\n";
     U next = prefill(dialogue);
-    for (int i = 0; i < 4 && !is_stop(next); ++i)
+    for (int i = 0; i < 4; ++i) {
+#ifndef PLASM_NATIVE_GFX1030
+        if (is_stop(next))
+            break;
+#endif
         next = checkpoint(next);
-    std::cout << "parity passed\n";
+    }
 }
 } // namespace
 
 int main(int argc, char **argv) try {
+#if defined(PLASM_NATIVE_GFX1030) && defined(PLASM_CPU_FIXTURES)
+    if (argc != 2)
+        throw std::invalid_argument("usage: cpu-parity MODEL");
+    OracleLog log;
+    run(argv[1], nullptr, nullptr, log);
+    log.finish();
+    std::cout << "CPU parity passed\n";
+#elif defined(PLASM_NATIVE_GFX1030)
+    if (argc != 5 || std::string_view(argv[1]) != "--gfx1030")
+        throw std::invalid_argument("usage: native-parity --gfx1030 MODEL BDF SEQ");
+    native_test::start(argv[3], argv[4]);
+    OracleLog log;
+    run(argv[2], rdna2::make_gfx1030, "gfx1030", log);
+    log.finish();
+    std::cout << "native parity passed\n";
+    native_test::done();
+#else
     if (argc < 2 || argc > 3 || (argc == 3 && std::string_view(argv[2]) != "vulkan"))
         throw std::invalid_argument("usage: parity MODEL [vulkan]");
-    run(argv[1], argc == 3);
+    run(argv[1], rdna2::make_vulkan, "Vulkan", argc == 3);
+    std::cout << "parity passed\n";
+#endif
     return 0;
 } catch (const std::exception &e) {
     std::cerr << "parity: " << e.what() << '\n';

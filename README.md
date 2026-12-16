@@ -90,7 +90,7 @@ plasm/
 
 ## Build & Verify
 
-**Opt-in Linux RDNA2 (gfx1030):** [Run Qwen3-0.6B Q8_0, check parity and see the Qwen4 roadmap](docs/RDNA2_IMPLEMENTATION.md). See [CPU and RX 6900 XT Vulkan results against llama.cpp and reproduction commands](docs/RDNA2_BENCHMARKS.md).
+**Opt-in Linux RDNA2 (gfx1030):** `make verify-gfx1030 LLVM=/usr/bin` runs [CPU-only checks](docs/RDNA2_NATIVE.md#offline-checks) for the ABI, Wave32 kernels, KFD/PM4 queue and native graph. A local RX 6900 XT passed 100/100 fresh starts each for the [fence-only diagnostic](docs/RDNA2_NATIVE.md#fence-only-runbook) and [GTT shader smoke](docs/RDNA2_NATIVE.md#gtt-smoke-runbook), 20/20 for [CPU-visible VRAM](docs/RDNA2_NATIVE.md#vram-runbook) and [all five operator groups](docs/RDNA2_NATIVE.md#operator-runbook). [Native Qwen3-0.6B Q8_0 sessions and logits](docs/RDNA2_NATIVE.md#native-parity-results) passed separately using a C++ harness, KFD/PM4 and nine handwritten Wave32 shaders. This is not a standalone native runner or a performance result. [Run the CPU/Vulkan reference and check parity](docs/RDNA2_IMPLEMENTATION.md). See [CPU and RX 6900 XT Vulkan results against llama.cpp and reproduction commands](docs/RDNA2_BENCHMARKS.md).
 
 ### Everything (no GPU needed)
 ```bash

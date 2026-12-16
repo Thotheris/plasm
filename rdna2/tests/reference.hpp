@@ -2,7 +2,9 @@
 
 #include "engine.hpp"
 #include <ggml-backend.h>
+#ifndef PLASM_NATIVE_GFX1030
 #include <ggml-vulkan.h>
+#endif
 #include <llama.h>
 
 #include <cstddef>
@@ -16,12 +18,19 @@ namespace reference {
 
 struct Runtime {
     Runtime() {
+#ifdef PLASM_NATIVE_GFX1030
+        // llama_backend_init() searches for plugins if the registry is empty.
+        if (ggml_backend_reg_count() != 1 || !ggml_backend_reg_by_name("CPU"))
+            throw std::runtime_error("native parity requires a CPU-only libllama build");
+#else
         ggml_backend_load_all();
+#endif
         llama_backend_init();
     }
     ~Runtime() { llama_backend_free(); }
 };
 
+#ifndef PLASM_NATIVE_GFX1030
 inline ggml_backend_dev_t amd_vulkan() {
     const auto address = rdna2::vulkan_pci_address();
     auto reg = ggml_backend_reg_by_name(GGML_VK_NAME);
@@ -39,6 +48,7 @@ inline ggml_backend_dev_t amd_vulkan() {
     }
     throw std::runtime_error("libllama Vulkan backend missing PCI device " + address);
 }
+#endif
 
 struct Oracle {
     ggml_backend_dev_t devices[2];
