@@ -8,6 +8,9 @@ extern gfx_state, kfd_error_stage, gfx_seq, gfx_tail
 extern gfx_ring, gfx_wptr, gfx_rptr, gfx_doorbell, gfx_signal, gfx_args
 extern gfx_image_owned, gfx_dispatch, gfx_fence, gfx_sys
 global kfd_begin, kfd_wait
+%ifdef N8_TRACE
+extern bench_sampling, bench_observe
+%endif
 %ifdef DENSE
 %ifdef N4
     %error Dense and diagnostic queues cannot share a ring
@@ -628,6 +631,15 @@ kfd_wait:
     mov ecx, 128
 .spin:
     pause
+%ifdef N8_TRACE
+    ; Diagnostic only: sample the coherent progress word, never results.
+    ; The exact fence comparison below remains the sole completion test.
+    cmp dword [bench_sampling], 1
+    jne .check_fence
+    mov eax, [r8 + SYNC_OFFSET]
+    call bench_observe              ; clobbers only RAX, R11 and flags
+.check_fence:
+%endif
     cmp [r8], r9
     je .check_time
     dec ecx

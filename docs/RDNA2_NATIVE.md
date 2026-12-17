@@ -1,6 +1,6 @@
 # Native gfx1030 implementation plan
 
-**N3 through N7 passed on a local RX 6900 XT (gfx1030).** The [fence-only diagnostic](#fence-only-runbook) and [GTT shader smoke](#gtt-smoke-runbook) each passed 100/100 fresh starts. All 25,600 shader output words matched, guards remained intact, and all queues closed cleanly without a logged GPU fault or reset. [CPU-visible VRAM](#vram-runbook) passed 20/20 and [all five operator groups](#operator-runbook) passed. [N6 sessions and logits](#native-parity-results) and [N7 standalone replay and CLI cases](#standalone-results) passed under supervision. These results establish parity on the tested cases, not performance or unsupervised operation.
+**N3 through N8 passed on a local RX 6900 XT (gfx1030).** The [fence-only diagnostic](#fence-only-runbook) and [GTT shader smoke](#gtt-smoke-runbook) each passed 100/100 fresh starts. All 25,600 shader output words matched, guards remained intact, and all queues closed cleanly without a logged GPU fault or reset. [CPU-visible VRAM](#vram-runbook) passed 20/20 and [all five operator groups](#operator-runbook) passed. [N6 sessions and logits](#native-parity-results) and [N7 standalone replay and CLI cases](#standalone-results) passed under supervision. The [N8 comparison](#n8--measure-before-tuning) established a supervised performance baseline, not clearance for unsupervised operation.
 
 Baseline: fork `rdna2/qwen3` at `baa832e`, upstream Plasm `e91e171`. The static, zero-libc Linux x86-64 NASM runner supports Qwen3-0.6B Q8_0. Qwen3-8B and hybrid Qwen4 are future targets. LLVM MC assembles handwritten gfx1030 Wave32 `.s` at build time. The runner drives a compute queue through `/dev/kfd` and kernel `amdgpu`. This is not UEFI. No Vulkan, ROCr, HIP or llama.cpp in production; retain the [C++ CPU/Vulkan runbook](RDNA2_IMPLEMENTATION.md) and engines for differential testing.
 
@@ -10,7 +10,7 @@ Follow the runtime over [ARCHITECTURE.md](ARCHITECTURE.md) and the [smoke banner
 
 On Linux x86-64 install GNU Make, Python 3, NASM ≥3, GCC (`gcc` and `g++` with C++20), GNU binutils (`as`, `ld`, `objdump`, `readelf`) and Linux userspace headers (`linux-api-headers` with KFD 1.23 and DRM headers). Use an AMDGPU-enabled LLVM toolchain with `llvm-mc`, `llvm-objdump`, `llvm-readobj` and `ld.lld`. Set `LLVM` to their **bin directory** (example: LLVM/LLD 23.1.5 in `/usr/bin`). Set `NASM=/path/to/nasm` if needed.
 
-From the repository root, select an individual check or run the last command for all model-free checks through N7. `verify-blobs` does not need NASM. The N4 test client requires SSE4.1. Install OpenMP and PCRE2 development files for the reference checks. The NASM runner needs PCRE2 only at build time: Python `ctypes` loads host `libpcre2-8.so.0` with Unicode 17.0.0 to generate the splitter table, checking the Unicode version and property digest. No Vulkan SDK is required.
+From the repository root, select an individual check or run the last command for all model-free checks through N8. `verify-blobs` does not need NASM. The N4 test client requires SSE4.1. Install OpenMP and PCRE2 development files for the reference checks. The NASM runner needs PCRE2 only at build time: Python `ctypes` loads host `libpcre2-8.so.0` with Unicode 17.0.0 to generate the splitter table, checking the Unicode version and property digest. No Vulkan SDK is required.
 
 ```sh
 make -C arch/gfx1030 check-abi LLVM=/usr/bin
@@ -20,6 +20,7 @@ make -C arch/gfx1030 check-vram LLVM=/usr/bin
 make -C arch/gfx1030 check-ops LLVM=/usr/bin
 make -C arch/gfx1030 check-parity LLVM=/usr/bin
 make -C arch/gfx1030 check-runner LLVM=/usr/bin
+make -C arch/gfx1030 check-bench LLVM=/usr/bin
 make verify-gfx1030 LLVM=/usr/bin
 ```
 
@@ -413,9 +414,61 @@ Require `-p 'Say hello.' --chat --ids -n 5 -c 19`: 15 prompt IDs, 14 full steps 
 
 ## N8 — Measure before tuning
 
-After N7 add `tests/bench.asm` using runner objects and `tests/compare.py` orchestrating separate supervised processes against [bench.cpp](../rdna2/bench.cpp) and pinned llama.cpp (`hw-bench`). Match [workloads](RDNA2_BENCHMARKS.md), model hash, affinity, FP32 KV, flash off, PCI device and verified placement. Replay the [six topics](../rdna2/benchmarks/qwen3-0.6b-q8_0-argmax.json) on all engines. Warm up, reset per prompt, verify all 129 IDs and time only 128 feedback steps after first prediction. Separate fresh load, loaded TTFT, first step, four-step greedy and seeded empty-cache serial PP512/TG128 full-logits runs. Neither stock batched prefill nor short bursts establish sustained speed.
+**Passed 18/18 supervised processes.** For each of six inputs the [comparison supervisor](../arch/gfx1030/tests/compare.py) ran the static [NASM benchmark](../arch/gfx1030/tests/bench.asm) between two Vulkan controls, Plasm and pinned llama.cpp. All three clients agreed on **774/774 generated chat IDs** (first token plus 128 feedback steps per input), all short greedy sequences and every PP512 and TG128 endpoint.
 
-**Exit:** archive commands, revisions, driver, raw paired timings, IDs, clocks, RAM/VRAM/GTT peaks and faults. Alternate order across fresh replicates; report medians and paired bootstrap intervals. Isolate submission/wait, transfers and kernel groups separately. Keep optimizations only after parity and repeatable target improvement (95% speedup interval above one) without material regressions. Disclose divergences; never discard slow samples.
+The independent audit covered 5,078 native batches (4,232 full and 846 greedy), 2,434,054 launches and 1,266 ring wraps. All batches passed fence, ticket and guard checks. Across 5,551 kernel journal checks there were no GPU faults or resets.
+
+N8 required a measured comparison, not a speed win. Neither native timing measures direct N7 CLI execution. See the [workload, timings and limitations](RDNA2_BENCHMARKS.md#n8--native-and-vulkan-comparison) and [sanitized benchmark evidence](../rdna2/benchmarks/qwen3-0.6b-q8_0-native.json).
+
+### Benchmark runbook
+
+**Offline, from the repository root in Bash:** `make verify-gfx1030 LLVM=/usr/bin` includes `check-bench`, which builds but does not launch `qwen3_bench` on hardware. For the optional panel check, use the [pinned model and llama.cpp source](#native-parity-runbook), with absolute `MODEL` and `LLAMA` paths. Verify the source archive before building; a commit string in CMake is not proof of origin. Use the [Vulkan build dependencies](RDNA2_IMPLEMENTATION.md), not N6's CPU-only build. Start with a clean `$LLAMA/build`.
+
+```bash
+set -e
+unset LD_PRELOAD LD_LIBRARY_PATH
+cmake -S "${LLAMA:?}" -B "$LLAMA/build" -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_SHARED_LIBS=ON -DGGML_VULKAN=ON -DGGML_BACKEND_DL=OFF \
+  -DGGML_CPU_REPACK=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+  -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_COMMON=OFF \
+  -DLLAMA_BUILD_COMMIT=08c00f2becc85024ef5cb4d705e402bf9a65b0a0 -DLLAMA_BUILD_NUMBER=0
+cmake --build "$LLAMA/build" --target llama -j8
+make -C arch/gfx1030 check-bench-model LLVM=/usr/bin MODEL="${MODEL:?}" LLAMA="$LLAMA"
+```
+
+To inspect the six validated inputs without GPU execution or approval, run `python3 -I arch/gfx1030/tests/compare.py --panel "$MODEL" "$LLAMA"`. This checks tokenization and seeded inputs, not placement, predictions or speed.
+
+**Live prerequisites:** require N3–N7 on this RX 6900 XT and repeat the [host interlocks](#fence-only-runbook). Use a tested live SSH recovery session, exclusive access, continuous kernel journal coverage, performance profile and CPU governor, CPUs 0–7 available and ample private disk space for thousands of packet captures. Stop competing work. Require settled CPU load below 50%, mean GPU busy below 45%, available RAM ≥2 GiB, process RSS <8 GiB, board VRAM <14.5 GiB and no evictions. Missing or stalled telemetry stops the run: the supervisor denies further native grants and terminates an active Vulkan control rather than relying on stale samples.
+
+**Placement:** before dispatch, require exactly one eligible Vulkan `1002:73af` device and match its PCI address to the approved BDF. Check process VRAM residency for every client. For pinned llama.cpp, require 29/29 layers offloaded **and** verify the allocation diagnostics: a 604.15 MiB Vulkan0 model buffer and a 157.65 MiB CPU mapping for the input embedding only. Reject any other tensor substitution. The layer count alone does not prove placement.
+
+Live metadata collection requires an Arch-based host with the RADV package and a Git checkout of Plasm. Both `/usr/bin/pacman -Q vulkan-radeon` and `/usr/bin/git rev-parse HEAD` must succeed from the repository root.
+
+The Vulkan controls use `LC_ALL=C`, `OMP_NUM_THREADS=8`, the account's home directory and the session's `XDG_RUNTIME_DIR` (default `/run/user/<uid>`). An absolute `XDG_CACHE_HOME` is preserved for normal Mesa cache use. Loader and driver overrides are not passed through.
+
+Review the exact model, clients, supervisor, nine kernel images, disassembly, launch records and PM4. Check the [control adapter](../rdna2/bench.cpp), CMake cache and resolved shared libraries (`llama`, `ggml`, `ggml-base`, `ggml-cpu`, `ggml-vulkan`) under `$LLAMA/build/bin`. **At review time only**, record the two executable digests in this order:
+
+```bash
+sha256sum arch/gfx1030/build/qwen3_bench rdna2/build/bench
+```
+
+Obtain separate operator clearance for this 18-process panel, verified lowercase PCI `BDF` and both digests. Set `BENCH_SHA256` and `ADAPTER_SHA256` to the approved literal values. Never derive approval at launch; changes require fresh review. Only the operator may attest to recovery. Run once, without chaining hardware targets, starting clients directly or setting internal supervision flags:
+
+```bash
+PLASM_BENCH_APPROVAL=qwen3-0.6b PLASM_RECOVERY=ssh PLASM_BENCH_BDF="${BDF:?}" \
+PLASM_BENCH_SHA256="${BENCH_SHA256:?}" PLASM_BENCH_ADAPTER_SHA256="${ADAPTER_SHA256:?}" \
+make -C arch/gfx1030 hw-bench LLVM=/usr/bin MODEL="${MODEL:?}" LLAMA="${LLAMA:?}"
+```
+
+Initialization authorization is **not** permission to submit. Before every native grant, independently check the scheduled token, position, mode, graph, bindings, VRAM placement, ring progress, records and PM4; sync the evidence and check telemetry and journal. Require exact acquired fence and ticket, HDP ordering and intact guards. Check each reported greedy ID against the client result and its use as the next input where feedback is due. Require clean closure, EOF and journal. Stop on the first protocol or input error, invalid ID, timeout, fault, reset, log gap or failed safety check. No retry or automatic reset. A valid prediction differing between engines is numerical evidence: retain and disclose it, not a reason to substitute a reference token or discard a timing.
+
+**Evidence:** retain the entire private repository `build/gfx1030-bench/` run directory even on failure, including `PLAN.md`, configuration and manifests, journal, telemetry, packets and outputs. For a complete `18/18` run, inspect `panel.json`, `metadata.json`, `ledger.jsonl` and `summary.json`. Set `RUN_DIR` to that directory. Revalidate and export the comparison offline, without opening a GPU:
+
+```bash
+python3 -I arch/gfx1030/tests/compare.py --analyze "${RUN_DIR:?}" > comparison.json
+```
+
+Use only successful export output for sharing; raw evidence includes sensitive addresses and host details. Completion alone establishes neither parity nor a speed win. Keep optimizations only after parity and repeatable target improvement (95% speedup interval above one) without material regressions.
 
 ## N9 — Scale dense first, then hybrid
 

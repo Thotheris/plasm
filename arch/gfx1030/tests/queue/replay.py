@@ -97,17 +97,23 @@ def _schedule(case, ref):
 def exchange(child, evidence, seq, gpu_id, minor, check_log, *, blobs, case, ref):
     context, steps, tokens = _schedule(case, ref)
     proof = "logits" if case == "replay" else "sessions"
+    payload = struct.pack("<26I", *tokens) if case == "replay" else b""
+    schedule = ((pos, launches, token) for (pos, launches), token in zip(steps, tokens, strict=True))
+    _exchange(child, evidence, seq, gpu_id, minor, check_log, blobs, proof, context, schedule, payload)
+
+
+def _exchange(child, evidence, seq, gpu_id, minor, check_log, blobs, proof, context, steps, payload, on_greedy=None):
+    """Prove each input and batch before granting it; consume any prediction before advancing steps."""
     fixed = weights = None
-    tail = 0
+    tail = batches = 0
     with Path(evidence.name).with_name("batches.bin").open("xb") as binary:
         gate.authorize(child, check_log, b"A")
-        if case == "replay":
-            payload = struct.pack("<26I", *tokens)
+        if payload:
             if child.stdin.write(payload) != len(payload):
                 raise RuntimeError("short forced input write")
             child.stdin.flush()
 
-        for (position, launches), token in zip(steps, tokens, strict=True):
+        for position, launches, token in steps:
             words = _frame(child, evidence, BEFORE)
             record = _record(
                 evidence,
@@ -151,10 +157,13 @@ def exchange(child, evidence, seq, gpu_id, minor, check_log, *, blobs, case, ref
                 guards_ok=guards == 1,
             )
             ops.check_acquired(acquired, seq, launches, tail)
+            if launches == parity.GREEDY and on_greedy is not None:
+                on_greedy(seq)
             seq += 1
+            batches += 1
 
         (count,) = _frame(child, evidence, CLOSED)
-        gate.expect(_record(evidence, "closed", batches=count), batches=len(steps))
+        gate.expect(_record(evidence, "closed", batches=count), batches=batches)
     child.stdin.close()
     os.fsync(evidence.fileno())
     gate.finish(child, evidence, binary=True)
@@ -219,11 +228,15 @@ def qualify(command, directory, bdf, gpu_id, minor, check_log, cancel, *, case, 
             binary=True,
             env={"PLASM_N7_SUPERVISED": "1"},
         )
-    for output in (result, ids):
+    _private_outputs(result, ids)
+    check_output(case, ref, result, ids, directory / "report.txt")
+
+
+def _private_outputs(*paths):
+    for output in paths:
         info = output.lstat()
         if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1:
             raise RuntimeError(f"expected private output file: {output}")
-    check_output(case, ref, result, ids, directory / "report.txt")
 
 
 def main():

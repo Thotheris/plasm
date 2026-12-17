@@ -87,9 +87,11 @@ The Vulkan reduction follows the two-stage design of upstream ROCm/plasm’s [fi
 
 The optional `rdna2/build/bench` compares Qwen3 with the pinned llama.cpp build on CPU and RX 6900 XT Vulkan. Keep greedy generation separate from full-logits steps without sampling. `first_step_ms` includes the forward pass for the final prompt token and selection of the first generated token. The older `first_select_ms` timed selection alone. See the [benchmark results and reproduction commands](RDNA2_BENCHMARKS.md).
 
+The [N8 benchmark](RDNA2_BENCHMARKS.md#n8--native-and-vulkan-comparison) completed all 18 runs on the RX 6900 XT. It compared supervised native KFD with fresh Plasm Vulkan and llama.cpp Vulkan runs, not the earlier CPU/Vulkan timings. All three engines agreed on greedy IDs and endpoint predictions. See the [benchmark runbook](RDNA2_NATIVE.md#benchmark-runbook) for the control builds and supervision requirements.
+
 ## Roadmap — not current engine features
 
-First bring up native Qwen3-0.6B Q8_0 against the reference above, then generalize to 8B and hybrid Qwen4. Direct hardware control is a goal in itself; starting native work does not require a Vulkan bottleneck. For tuning, profile synchronization, bandwidth and compute before trying batched prefill, fused kernels or different cache precision. Retain optimizations only after rerunning both correctness gates and showing a repeatable gain.
+Direct hardware control is a goal in itself. Use the supervised native measurements as the baseline for tuning. Profile synchronization, bandwidth and compute before trying batched prefill, fused kernels or different cache precision. Retain optimizations only after rerunning both correctness gates and showing a repeatable gain.
 
 ### Phase 4 — generalize on Qwen3-8B
 
@@ -119,4 +121,4 @@ Six means **routed expert banks in layers 0–5**, not six whole layers or six e
 
 ### Native hardware prerequisites
 
-Use a nonessential host with tested independent recovery, exclusive GPU access and readable kernel logs. Never run GFX12 binaries on RDNA2. Follow the [fence-only runbook](RDNA2_NATIVE.md#fence-only-runbook) first. The [GTT smoke runbook](RDNA2_NATIVE.md#gtt-smoke-runbook) requires separate authorization for the reviewed executable and device. Only after both pass, seek separate approval for the [CPU-visible VRAM diagnostic](RDNA2_NATIVE.md#vram-runbook). Next qualify each [operator group](RDNA2_NATIVE.md#operator-runbook) before requesting native sessions and finally logits. Neither KFD nor UEFI is required for the Vulkan engine.
+Use a nonessential host with tested independent recovery, exclusive GPU access and readable kernel logs. Never run GFX12 binaries on RDNA2. Follow the [fence-only runbook](RDNA2_NATIVE.md#fence-only-runbook) first. The [GTT smoke runbook](RDNA2_NATIVE.md#gtt-smoke-runbook) requires separate authorization for the reviewed executable and device. Only after both pass, seek separate approval for the [CPU-visible VRAM diagnostic](RDNA2_NATIVE.md#vram-runbook). Next qualify each [operator group](RDNA2_NATIVE.md#operator-runbook) before requesting native sessions and then logits. Follow [standalone qualification](RDNA2_NATIVE.md#standalone-qualification) before seeking separate [benchmark authorization](RDNA2_NATIVE.md#benchmark-runbook). Neither KFD nor UEFI is required for the Vulkan engine.

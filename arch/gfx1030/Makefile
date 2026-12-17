@@ -1,6 +1,6 @@
 # Offline by default. Authorize and run each hardware stage separately.
 ifneq ($(word 2,$(filter hw-%,$(MAKECMDGOALS))),)
-$(error Run hw-fence, hw-smoke, hw-vram, hw-ops, hw-parity and hw-replay in separate invocations)
+$(error Run hardware targets in separate invocations)
 endif
 LLVM ?= /opt/rocm/llvm/bin
 NASM ?= nasm
@@ -9,7 +9,7 @@ objdump := $(if $(filter /%,$(LLVM)),,$(CURDIR)/)$(LLVM)/llvm-objdump
 .DELETE_ON_ERROR:
 .PHONY: verify toolchain check-llvm check-host abi check-abi clean
 
-verify: check-abi verify-blobs check-queue check-fence check-smoke check-vram check-ops check-parity check-runner
+verify: check-abi verify-blobs check-queue check-fence check-smoke check-vram check-ops check-parity check-runner check-bench
 
 toolchain: check-host check-llvm
 
@@ -244,6 +244,39 @@ qwen3_reference: build/qwen3_reference
 
 hw-replay: verify
 	python3 -I tests/queue/replay.py "$(MODEL)" "$(REFERENCE)"
+
+# Only the benchmark queue observes ticket progress. Keep the N7 runtime intact.
+bench_objects := build/bench.o build/bench_time.o build/bench_scan.o build/bench_trace.o
+bench_wrap := $(addprefix --wrap=,q3_read q3_write q3_load gfx_submit_dense kfd_wait q3_run)
+
+$(bench_objects) build/bench_fixture.o: build/%.o: tests/%.asm check-host abi
+	"$(NASM)" -I. -Ibuild/ -Iengines/qwen3/ -f elf64 $< -o $@
+
+build/bench_queue.o: runtime/queue.asm runtime/kfd.inc check-host abi verify-blobs
+	"$(NASM)" -DDENSE=1 -DN8_TRACE=1 -I. -Ibuild/ -f elf64 $< -o $@
+
+build/qwen3_bench: $(bench_objects) $(subst build/dense_queue.o,build/bench_queue.o,$(q3_live))
+build/q3_bench_fixture: $(bench_objects) $(q3_common) build/bench_fixture.o
+build/qwen3_bench build/q3_bench_fixture:
+	ld -static -nostdlib -z noexecstack --fatal-warnings $(bench_wrap) $^ -o $@
+	$(inspect_static)
+
+build/bench_scan_test: tests/bench_scan.c build/bench_scan.o
+	"$(CC)" $(queue_cflags) -no-pie $^ -o $@
+
+.PHONY: check-bench check-bench-model hw-bench
+check-bench: build/qwen3_bench build/q3_bench_fixture build/bench_scan_test
+	./build/bench_scan_test
+	python3 -I -m unittest discover -s tests/queue -p 'test_bench*.py'
+
+# Only explicit comparisons need Vulkan and the pinned llama.cpp tree.
+check-bench-model: check-bench
+hw-bench: verify
+check-bench-model hw-bench:
+	@test -n "$(filter /%,$(MODEL))" && test -n "$(filter /%,$(LLAMA))" || \
+		{ echo '$@ requires absolute MODEL and LLAMA paths' >&2; exit 2; }
+	$(MAKE) -C ../../rdna2 build/bench LLAMA="$(LLAMA)"
+	python3 -I tests/compare.py $(if $(filter check-bench-model,$@),--panel) "$(MODEL)" "$(LLAMA)"
 
 check-queue: build/runtime.elf $(queue_tests)
 	./build/uapi
